@@ -1,0 +1,19 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "module": "commonjs",
+    "moduleResolution": "node10",
+    "outDir": ".test-build",
+    "incremental": false,
+    "plugins": []
+  },
+  "include": [
+    "tests/**/*.ts",
+    "lib/sync/**/*.ts",
+    "lib/types.ts",
+    "lib/ytmusic.ts",
+    "lib/sort-order.ts",
+    "lib/queue-order.ts"
+  ]
+}

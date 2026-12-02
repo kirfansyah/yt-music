@@ -1,0 +1,100 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bg: #030303;
+  --color-surface: #0f0f0f;
+  --color-surface-2: #1c1c1c;
+  --color-surface-3: #2a2a2a;
+  --color-line: #2f2f2f;
+  --color-text: #f1f1f1;
+  --color-muted: #a0a0a0;
+  --color-accent: #ff0033;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background-color: var(--color-bg);
+  color: var(--color-text);
+  font-family:
+    "Roboto", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
+}
+
+/* Scrollbar bergaya YT Music: baru terlihat saat di-hover. */
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+}
+*:hover::-webkit-scrollbar-thumb {
+  background: #4a4a4a;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: #6a6a6a;
+}
+
+/*
+ * Host untuk hidden YouTube player.
+ *
+ * Sengaja TIDAK memakai display:none maupun visibility:hidden — keduanya
+ * membuat sebagian browser menghentikan pemutaran. Player tetap dirender
+ * dengan ukuran nyata lalu digeser ke luar viewport.
+ */
+.yt-engine-host {
+  position: fixed;
+  top: 0;
+  left: -10000px;
+  width: 320px;
+  height: 180px;
+  pointer-events: none;
+  opacity: 0;
+}
+
+/*
+ * Kursor untuk elemen interaktif.
+ *
+ * Preflight Tailwind v4 menyetel `button { cursor: default }` — berbeda dari
+ * v3, dan memang disengaja agar cocok dengan perilaku bawaan browser. Akibatnya
+ * setiap tombol kehilangan isyarat bahwa ia bisa diklik.
+ *
+ * Diselesaikan di satu tempat, bukan dengan menempelkan `cursor-pointer` di
+ * setiap tombol, supaya tombol yang ditambahkan nanti ikut benar tanpa perlu
+ * diingat.
+ */
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not(:disabled),
+  summary,
+  label[for] {
+    cursor: pointer;
+  }
+
+  /* Tombol yang mati tidak boleh terlihat bisa diklik. */
+  button:disabled,
+  [role="button"][aria-disabled="true"] {
+    cursor: not-allowed;
+  }
+
+  input[type="range"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  /* Baris antrean yang bisa digeser. */
+  [draggable="true"] {
+    cursor: grab;
+  }
+  [draggable="true"]:active {
+    cursor: grabbing;
+  }
+}

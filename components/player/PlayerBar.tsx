@@ -1,0 +1,215 @@
+"use client";
+
+import { formatDuration } from "@/lib/format";
+import {
+  MutedIcon,
+  NextIcon,
+  PauseIcon,
+  PlayIcon,
+  PrevIcon,
+  VolumeIcon,
+} from "../Icons";
+import { AddToPlaylistButton } from "../AddToPlaylistButton";
+import type { PlaylistWithCount } from "@/hooks/usePlaylists";
+import type { QueueItem, Track } from "@/lib/types";
+
+type Props = {
+  currentItem: QueueItem | null;
+  isPlaying: boolean;
+  positionMs: number;
+  inAd: boolean;
+  volume: number;
+  muted: boolean;
+  isConductor: boolean;
+  listenerCount: number;
+  playlists: PlaylistWithCount[];
+  onTogglePlay: () => void;
+  onNext: () => void;
+  onPrev: () => void;
+  onSeek: (positionMs: number) => void;
+  onVolumeChange: (volume: number) => void;
+  onToggleMuted: () => void;
+  onAddToPlaylist: (playlistId: string, track: Track) => Promise<void>;
+  onCreatePlaylist: (name: string) => Promise<string | null>;
+};
+
+/** QueueItem -> Track, untuk dipakai tombol simpan ke playlist. */
+function toTrack(item: QueueItem): Track {
+  return {
+    videoId: item.video_id,
+    title: item.title,
+    artist: item.artist,
+    album: item.album,
+    durationMs: item.duration_ms,
+    thumbnailUrl: item.thumbnail_url,
+  };
+}
+
+export function PlayerBar({
+  currentItem,
+  isPlaying,
+  positionMs,
+  inAd,
+  volume,
+  muted,
+  isConductor,
+  listenerCount,
+  playlists,
+  onTogglePlay,
+  onNext,
+  onPrev,
+  onSeek,
+  onVolumeChange,
+  onToggleMuted,
+  onAddToPlaylist,
+  onCreatePlaylist,
+}: Props) {
+  const durationMs = currentItem?.duration_ms ?? 0;
+  const progress =
+    durationMs > 0 ? Math.min(100, (positionMs / durationMs) * 100) : 0;
+
+  return (
+    <footer className="flex-none border-t border-[var(--color-line)] bg-[var(--color-surface)]">
+      {/* Progress: mencerminkan posisi room, dan menggesernya menggeser untuk semua. */}
+      <div className="relative h-1 w-full bg-[var(--color-surface-3)]">
+        <div
+          className="h-full bg-[var(--color-accent)] transition-[width] duration-200 ease-linear"
+          style={{ width: `${progress}%` }}
+        />
+        <input
+          type="range"
+          min={0}
+          max={Math.max(1, durationMs)}
+          value={Math.min(positionMs, durationMs)}
+          disabled={!currentItem}
+          aria-label="Posisi lagu"
+          onChange={(event) => onSeek(Number(event.target.value))}
+          className="absolute inset-0 h-full w-full opacity-0 disabled:cursor-default"
+        />
+      </div>
+
+      <div className="flex items-center gap-4 px-4 py-3">
+        {/* Lagu aktif */}
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          {currentItem?.thumbnail_url ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={currentItem.thumbnail_url}
+              alt=""
+              width={48}
+              height={48}
+              className="h-12 w-12 flex-none rounded object-cover"
+            />
+          ) : (
+            <div className="h-12 w-12 flex-none rounded bg-[var(--color-surface-2)]" />
+          )}
+
+          <div className="min-w-0">
+            <p className="truncate text-sm font-medium">
+              {currentItem?.title ?? "Tidak ada lagu"}
+            </p>
+            <p className="truncate text-xs text-[var(--color-muted)]">
+              {inAd ? (
+                <span className="text-[var(--color-accent)]">
+                  Iklan sedang diputar — otomatis menyusul setelah selesai
+                </span>
+              ) : currentItem ? (
+                `${currentItem.artist} • oleh ${currentItem.added_by}`
+              ) : (
+                "Cari lagu lalu tambahkan ke antrean"
+              )}
+            </p>
+          </div>
+
+          {/*
+            Menyimpan lagu yang SEDANG diputar — kebutuhan paling wajar
+            ("lagu ini bagus, simpan") yang sebelumnya tidak mungkin dilakukan
+            karena tombol playlist hanya ada di hasil pencarian.
+          */}
+          {currentItem && (
+            <AddToPlaylistButton
+              track={toTrack(currentItem)}
+              playlists={playlists}
+              onAdd={onAddToPlaylist}
+              onCreate={onCreatePlaylist}
+              className="hidden flex-none rounded-full p-2 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] sm:block"
+            />
+          )}
+        </div>
+
+        {/* Kontrol — berlaku untuk seluruh room */}
+        <div className="flex flex-none items-center gap-2">
+          <button
+            type="button"
+            title="Sebelumnya"
+            onClick={onPrev}
+            disabled={!currentItem}
+            className="rounded-full p-2 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] disabled:opacity-30"
+          >
+            <PrevIcon />
+          </button>
+
+          <button
+            type="button"
+            title={isPlaying ? "Jeda untuk semua" : "Putar untuk semua"}
+            onClick={onTogglePlay}
+            disabled={!currentItem}
+            className="grid h-11 w-11 place-items-center rounded-full bg-[var(--color-text)] text-[var(--color-bg)] transition hover:scale-105 disabled:opacity-30 disabled:hover:scale-100"
+          >
+            {isPlaying ? <PauseIcon /> : <PlayIcon />}
+          </button>
+
+          <button
+            type="button"
+            title="Lagu berikutnya"
+            onClick={onNext}
+            disabled={!currentItem}
+            className="rounded-full p-2 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] disabled:opacity-30"
+          >
+            <NextIcon />
+          </button>
+
+          <span className="ml-1 hidden text-xs tabular-nums text-[var(--color-muted)] sm:inline">
+            {formatDuration(positionMs)} / {formatDuration(durationMs)}
+          </span>
+        </div>
+
+        {/* Volume — LOKAL di komputer ini saja */}
+        <div className="flex flex-1 items-center justify-end gap-3">
+          <div className="hidden items-center gap-2 md:flex">
+            <button
+              type="button"
+              title={muted ? "Suarakan" : "Bisukan (hanya di PC ini)"}
+              onClick={onToggleMuted}
+              className="rounded-full p-1.5 text-[var(--color-muted)] transition hover:text-[var(--color-text)]"
+            >
+              {muted ? <MutedIcon /> : <VolumeIcon />}
+            </button>
+
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={muted ? 0 : volume}
+              aria-label="Volume komputer ini"
+              onChange={(event) => onVolumeChange(Number(event.target.value))}
+              className="h-1 w-24 appearance-none rounded-full bg-[var(--color-surface-3)] accent-[var(--color-text)]"
+            />
+          </div>
+
+          <div className="hidden text-right text-xs leading-tight text-[var(--color-muted)] lg:block">
+            <p>{listenerCount} pendengar</p>
+            {isConductor && (
+              <p
+                className="text-[10px]"
+                title="Komputer ini yang memajukan antrean saat lagu habis"
+              >
+                pengatur antrean
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+    </footer>
+  );
+}

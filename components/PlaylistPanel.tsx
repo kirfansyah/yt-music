@@ -1,0 +1,324 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { formatDuration } from "@/lib/format";
+import {
+  AddIcon,
+  BackIcon,
+  PlaylistIcon,
+  TrashIcon,
+} from "./Icons";
+import type { PlaylistWithCount } from "@/hooks/usePlaylists";
+import type { PlaylistItem } from "@/lib/types";
+
+type Props = {
+  playlists: PlaylistWithCount[];
+  loading: boolean;
+  error: string | null;
+  busy: boolean;
+  onCreate: (name: string) => void;
+  onEnqueue: (playlistId: string) => void;
+  onDelete: (playlistId: string) => void;
+  /** Memuat isi playlist — berasal dari usePlaylists().loadItems. */
+  onLoadItems: (
+    playlistId: string,
+  ) => Promise<{ items: PlaylistItem[]; error: string | null }>;
+  /** Mengeluarkan satu lagu dari playlist. */
+  onRemoveItem: (itemId: string) => Promise<void>;
+  /** Menambahkan satu lagu dari playlist ke antrean room. */
+  onEnqueueTrack: (item: PlaylistItem) => Promise<void>;
+};
+
+export function PlaylistPanel(props: Props) {
+  const [openId, setOpenId] = useState<string | null>(null);
+
+  const openPlaylist = props.playlists.find((p) => p.id === openId) ?? null;
+
+  // Kalau playlist yang sedang dibuka terhapus, kembali ke daftar.
+  useEffect(() => {
+    if (openId && !openPlaylist) setOpenId(null);
+  }, [openId, openPlaylist]);
+
+  if (openPlaylist) {
+    return (
+      <PlaylistDetail
+        playlist={openPlaylist}
+        busy={props.busy}
+        onBack={() => setOpenId(null)}
+        onLoadItems={props.onLoadItems}
+        onRemoveItem={props.onRemoveItem}
+        onEnqueueTrack={props.onEnqueueTrack}
+        onEnqueueAll={() => props.onEnqueue(openPlaylist.id)}
+      />
+    );
+  }
+
+  return <PlaylistList {...props} onOpen={setOpenId} />;
+}
+
+/* ------------------------------------------------------------------ */
+/* Daftar playlist                                                     */
+/* ------------------------------------------------------------------ */
+
+function PlaylistList({
+  playlists,
+  loading,
+  error,
+  busy,
+  onCreate,
+  onEnqueue,
+  onDelete,
+  onOpen,
+}: Props & { onOpen: (id: string) => void }) {
+  const [name, setName] = useState("");
+  const trimmed = name.trim();
+
+  return (
+    <div className="space-y-5">
+      <form
+        className="flex gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!trimmed) return;
+          onCreate(trimmed);
+          setName("");
+        }}
+      >
+        <input
+          value={name}
+          maxLength={80}
+          placeholder="Nama playlist baru"
+          onChange={(event) => setName(event.target.value)}
+          className="min-w-0 flex-1 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface-2)] px-3 py-2 text-sm outline-none transition focus:border-[var(--color-accent)]"
+        />
+        <button
+          type="submit"
+          disabled={!trimmed || busy}
+          className="flex flex-none items-center gap-1 rounded-lg bg-[var(--color-surface-3)] px-3 py-2 text-xs font-medium transition hover:bg-[var(--color-accent)] hover:text-white disabled:opacity-40"
+        >
+          <AddIcon className="h-3.5 w-3.5" />
+          Buat
+        </button>
+      </form>
+
+      {error && (
+        <p className="rounded-lg border border-[var(--color-accent)]/40 bg-[var(--color-surface)] px-3 py-2 text-xs leading-relaxed text-[var(--color-accent)]">
+          {error}
+        </p>
+      )}
+
+      {loading ? (
+        <p className="px-1 text-sm text-[var(--color-muted)]">Memuat...</p>
+      ) : playlists.length === 0 && !error ? (
+        <div className="px-1 py-6 text-center">
+          <p className="mb-1 text-sm font-medium">Belum ada playlist</p>
+          <p className="text-xs leading-relaxed text-[var(--color-muted)]">
+            Buat playlist di atas, lalu simpan lagu ke dalamnya lewat ikon
+            playlist di hasil pencarian. Playlist bisa dibuka siapa pun di room
+            ini.
+          </p>
+        </div>
+      ) : (
+        <ul className="space-y-0.5">
+          {playlists.map((playlist) => (
+            <li
+              key={playlist.id}
+              className="group flex items-center gap-3 rounded-lg px-2 py-2 transition hover:bg-[var(--color-surface-2)]"
+            >
+              {/* Seluruh area kiri bisa diklik untuk membuka isi playlist. */}
+              <button
+                type="button"
+                onClick={() => onOpen(playlist.id)}
+                className="flex min-w-0 flex-1 items-center gap-3 text-left"
+              >
+                <span className="grid h-10 w-10 flex-none place-items-center rounded bg-[var(--color-surface-3)] text-[var(--color-muted)]">
+                  <PlaylistIcon className="h-4 w-4" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium">
+                    {playlist.name}
+                  </span>
+                  <span className="block truncate text-xs text-[var(--color-muted)]">
+                    {playlist.itemCount} lagu • oleh {playlist.created_by}
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={busy || playlist.itemCount === 0}
+                onClick={() => onEnqueue(playlist.id)}
+                title={
+                  playlist.itemCount === 0
+                    ? "Playlist masih kosong"
+                    : "Masukkan semua lagu ke antrean"
+                }
+                className="flex-none rounded-full bg-[var(--color-surface-3)] px-3 py-1.5 text-xs font-medium transition hover:bg-[var(--color-accent)] hover:text-white disabled:opacity-40"
+              >
+                Antre semua
+              </button>
+
+              <button
+                type="button"
+                title="Hapus playlist"
+                onClick={() => onDelete(playlist.id)}
+                className="flex-none rounded-full p-1.5 text-[var(--color-muted)] opacity-0 transition hover:bg-[var(--color-surface-3)] hover:text-[var(--color-accent)] group-hover:opacity-100"
+              >
+                <TrashIcon className="h-3.5 w-3.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Isi satu playlist                                                   */
+/* ------------------------------------------------------------------ */
+
+function PlaylistDetail({
+  playlist,
+  busy,
+  onBack,
+  onLoadItems,
+  onRemoveItem,
+  onEnqueueTrack,
+  onEnqueueAll,
+}: {
+  playlist: PlaylistWithCount;
+  busy: boolean;
+  onBack: () => void;
+  onLoadItems: Props["onLoadItems"];
+  onRemoveItem: Props["onRemoveItem"];
+  onEnqueueTrack: Props["onEnqueueTrack"];
+  onEnqueueAll: () => void;
+}) {
+  const [items, setItems] = useState<PlaylistItem[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    const result = await onLoadItems(playlist.id);
+    setItems(result.items);
+    setError(result.error);
+  }, [onLoadItems, playlist.id]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const remove = useCallback(
+    async (itemId: string) => {
+      // Dihilangkan dari tampilan lebih dulu supaya terasa langsung, lalu
+      // dimuat ulang agar jumlahnya sinkron dengan server.
+      setItems((prev) => prev?.filter((item) => item.id !== itemId) ?? null);
+      await onRemoveItem(itemId);
+      await load();
+    },
+    [onRemoveItem, load],
+  );
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onBack}
+          title="Kembali ke daftar playlist"
+          className="flex-none rounded-full p-1.5 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"
+        >
+          <BackIcon className="h-4 w-4" />
+        </button>
+
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-semibold">{playlist.name}</p>
+          <p className="truncate text-xs text-[var(--color-muted)]">
+            {items ? `${items.length} lagu` : "memuat..."} • oleh{" "}
+            {playlist.created_by}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          disabled={busy || !items || items.length === 0}
+          onClick={onEnqueueAll}
+          className="flex-none rounded-full bg-[var(--color-surface-3)] px-3 py-1.5 text-xs font-medium transition hover:bg-[var(--color-accent)] hover:text-white disabled:opacity-40"
+        >
+          Antre semua
+        </button>
+      </div>
+
+      {error && (
+        <p className="rounded-lg border border-[var(--color-accent)]/40 bg-[var(--color-surface)] px-3 py-2 text-xs leading-relaxed text-[var(--color-accent)]">
+          {error}
+        </p>
+      )}
+
+      {!items ? (
+        <p className="px-2 text-sm text-[var(--color-muted)]">Memuat...</p>
+      ) : items.length === 0 ? (
+        <div className="px-2 py-8 text-center">
+          <p className="mb-1 text-sm font-medium">Playlist ini masih kosong</p>
+          <p className="text-xs leading-relaxed text-[var(--color-muted)]">
+            Cari lagu, lalu tekan ikon playlist di baris hasil pencarian untuk
+            menyimpannya ke sini.
+          </p>
+        </div>
+      ) : (
+        <ul className="space-y-0.5">
+          {items.map((item) => (
+            <li
+              key={item.id}
+              className="group flex items-center gap-3 rounded-lg px-2 py-2 transition hover:bg-[var(--color-surface-2)]"
+            >
+              {item.thumbnail_url ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={item.thumbnail_url}
+                  alt=""
+                  width={40}
+                  height={40}
+                  loading="lazy"
+                  className="h-10 w-10 flex-none rounded object-cover"
+                />
+              ) : (
+                <div className="h-10 w-10 flex-none rounded bg-[var(--color-surface-3)]" />
+              )}
+
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-medium">{item.title}</p>
+                <p className="truncate text-xs text-[var(--color-muted)]">
+                  {item.artist}
+                </p>
+              </div>
+
+              <span className="flex-none text-xs tabular-nums text-[var(--color-muted)]">
+                {formatDuration(item.duration_ms)}
+              </span>
+
+              <button
+                type="button"
+                title="Masukkan ke antrean"
+                disabled={busy}
+                onClick={() => void onEnqueueTrack(item)}
+                className="flex-none rounded-full p-1.5 text-[var(--color-muted)] opacity-0 transition hover:bg-[var(--color-surface-3)] hover:text-[var(--color-text)] group-hover:opacity-100 disabled:opacity-30"
+              >
+                <AddIcon className="h-3.5 w-3.5" />
+              </button>
+
+              <button
+                type="button"
+                title="Keluarkan dari playlist"
+                onClick={() => void remove(item.id)}
+                className="flex-none rounded-full p-1.5 text-[var(--color-muted)] opacity-0 transition hover:bg-[var(--color-surface-3)] hover:text-[var(--color-accent)] group-hover:opacity-100"
+              >
+                <TrashIcon className="h-3.5 w-3.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}

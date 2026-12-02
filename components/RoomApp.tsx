@@ -1,0 +1,645 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRoomState } from "@/hooks/useRoomState";
+import { usePresence } from "@/hooks/usePresence";
+import { useServerClock } from "@/hooks/useServerClock";
+import { useSyncedPlayback } from "@/hooks/useSyncedPlayback";
+import { usePlaylists } from "@/hooks/usePlaylists";
+import { getStoredNickname, storeNickname } from "@/lib/nickname";
+import { getPublicConfigError } from "@/lib/config";
+import { JoinDialog } from "./JoinDialog";
+import { SetupNotice } from "./SetupNotice";
+import { SearchResults } from "./SearchResults";
+import { Queue } from "./Queue";
+import { PlaylistPanel } from "./PlaylistPanel";
+import { PlayerBar } from "./player/PlayerBar";
+import { PlaylistIcon, QueueIcon, SearchIcon, VolumeIcon } from "./Icons";
+import type { PlaylistItem, Track } from "@/lib/types";
+
+const SEARCH_DEBOUNCE_MS = 350;
+
+type Tab = "queue" | "playlists";
+
+export function RoomApp({
+  roomId,
+  roomName,
+}: {
+  roomId: string;
+  roomName: string;
+}) {
+  // Dipisah ke komponen lain, bukan dicek di dalam RoomInner, supaya hook-hook
+  // yang memanggil Supabase tidak pernah dijalankan tanpa konfigurasi.
+  const configError = getPublicConfigError();
+  if (configError) return <SetupNotice message={configError} />;
+
+  return <RoomInner roomId={roomId} roomName={roomName} />;
+}
+
+function RoomInner({
+  roomId,
+  roomName,
+}: {
+  roomId: string;
+  roomName: string;
+}) {
+  /* --- identitas --- */
+  const [nickname, setNickname] = useState<string | null>(null);
+  const [joined, setJoined] = useState(false);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [tab, setTab] = useState<Tab>("queue");
+
+  /**
+   * Memisahkan identitas dari izin audio.
+   *
+   * Nickname bertahan di localStorage, jadi pengunjung yang kembali TIDAK perlu
+   * ditanya lagi — sebelumnya `joined` selalu dimulai false sehingga dialog
+   * menggerbangi seluruh aplikasi pada setiap refresh.
+   *
+   * Izin audio tetap butuh klik setiap pemuatan halaman (aturan autoplay
+   * browser), tapi itu ditangani terpisah lewat bilah di bawah, tanpa
+   * memblokir antrean dan pencarian.
+   */
+  useEffect(() => {
+    const stored = getStoredNickname();
+    if (stored) {
+      setNickname(stored);
+      setJoined(true);
+    } else {
+      setDialogOpen(true);
+    }
+  }, []);
+
+  /* --- state room --- */
+  const {
+    state,
+    currentItem,
+    upNext,
+    history,
+    loading,
+    error,
+    reorderOptimistic,
+  } = useRoomState(roomId);
+  const { participants, isConductor } = usePresence(roomId, nickname);
+  const { serverNow, calibrated, offsetMs } = useServerClock();
+
+  /* --- pemutaran --- */
+  const playback = useSyncedPlayback({
+    roomId,
+    state,
+    currentItem,
+    serverNow,
+    isConductor,
+    joined,
+  });
+
+  /* --- pencarian --- */
+  const [query, setQuery] = useState("");
+  const [tracks, setTracks] = useState<Track[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [submittedQuery, setSubmittedQuery] = useState("");
+
+  useEffect(() => {
+    const trimmed = query.trim();
+
+    if (!trimmed) {
+      setTracks([]);
+      setSubmittedQuery("");
+      setSearchError(null);
+      setSearching(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setSearching(true);
+      setSearchError(null);
+
+      try {
+        const res = await fetch(`/api/search?q=${encodeURIComponent(trimmed)}`, {
+          signal: controller.signal,
+        });
+        const payload = (await res.json()) as {
+          tracks?: Track[];
+          error?: string;
+        };
+
+        if (!res.ok) throw new Error(payload.error ?? `HTTP ${res.status}`);
+
+        setTracks(payload.tracks ?? []);
+        setSubmittedQuery(trimmed);
+      } catch (e) {
+        if (e instanceof Error && e.name === "AbortError") return;
+        setSearchError(
+          e instanceof Error ? e.message : "Pencarian gagal dijalankan.",
+        );
+        setTracks([]);
+        setSubmittedQuery(trimmed);
+      } finally {
+        setSearching(false);
+      }
+    }, SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [query]);
+
+  /* --- playlist --- */
+  const {
+    playlists,
+    loading: playlistsLoading,
+    error: playlistsError,
+    refresh: refreshPlaylists,
+    loadItems,
+  } = usePlaylists(roomId);
+  const [playlistBusy, setPlaylistBusy] = useState(false);
+
+  /* --- status aksi --- */
+  const [pendingVideoIds, setPendingVideoIds] = useState<Set<string>>(
+    new Set(),
+  );
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 3000);
+  }, []);
+
+  /* ------------------------------------------------------------------ */
+  /* Identitas                                                           */
+  /* ------------------------------------------------------------------ */
+
+  const enableAudio = playback.enableAudio;
+
+  const handleJoin = useCallback(
+    (name: string) => {
+      storeNickname(name);
+      setNickname(name);
+      setJoined(true);
+      setDialogOpen(false);
+      // Dipanggil dari dalam klik ini juga, selagi izin autoplay dari browser
+      // masih berlaku.
+      enableAudio();
+    },
+    [enableAudio],
+  );
+
+  /* ------------------------------------------------------------------ */
+  /* Antrean                                                             */
+  /* ------------------------------------------------------------------ */
+
+  const addToQueue = useCallback(
+    async (track: Track) => {
+      setPendingVideoIds((prev) => new Set(prev).add(track.videoId));
+
+      try {
+        const res = await fetch(`/api/room/${roomId}/queue`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ track, nickname }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        showToast(`"${track.title}" masuk antrean`);
+      } catch {
+        showToast("Gagal menambahkan lagu ke antrean");
+      } finally {
+        setPendingVideoIds((prev) => {
+          const next = new Set(prev);
+          next.delete(track.videoId);
+          return next;
+        });
+      }
+    },
+    [roomId, nickname, showToast],
+  );
+
+  const control = useCallback(
+    async (body: Record<string, unknown>) => {
+      try {
+        const res = await fetch(`/api/room/${roomId}/control`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        // 409 berarti ada yang menekan tombol pada saat yang sama. State baru
+        // akan datang lewat realtime, jadi tidak perlu dikeluhkan ke pengguna.
+        if (!res.ok && res.status !== 409) {
+          showToast("Perintah tidak berhasil dijalankan");
+        }
+      } catch {
+        showToast("Koneksi ke server terputus");
+      }
+    },
+    [roomId, showToast],
+  );
+
+  const removeItem = useCallback(
+    async (itemId: string) => {
+      try {
+        const res = await fetch(
+          `/api/room/${roomId}/queue?itemId=${encodeURIComponent(itemId)}`,
+          { method: "DELETE" },
+        );
+        if (!res.ok) throw new Error();
+      } catch {
+        showToast("Gagal mengeluarkan lagu dari antrean");
+      }
+    },
+    [roomId, showToast],
+  );
+
+  /**
+   * Memindahkan lagu ke antara dua tetangga.
+   *
+   * Urutan lokal diubah LEBIH DULU supaya perpindahannya terasa langsung;
+   * tanpa itu lagu akan melompat balik selama menunggu kabar realtime.
+   */
+  const reorderQueue = useCallback(
+    async (
+      itemId: string,
+      prevItemId: string | null,
+      nextItemId: string | null,
+    ) => {
+      reorderOptimistic(itemId, prevItemId, nextItemId);
+
+      try {
+        const res = await fetch(`/api/room/${roomId}/queue`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ itemId, prevItemId, nextItemId }),
+        });
+        if (!res.ok) throw new Error();
+      } catch {
+        showToast("Gagal mengubah urutan antrean");
+      }
+    },
+    [roomId, reorderOptimistic, showToast],
+  );
+
+  /* ------------------------------------------------------------------ */
+  /* Playlist                                                            */
+  /* ------------------------------------------------------------------ */
+
+  /** Membuat playlist lalu mengembalikan id-nya, supaya bisa langsung diisi. */
+  const createPlaylist = useCallback(
+    async (name: string): Promise<string | null> => {
+      setPlaylistBusy(true);
+      try {
+        const res = await fetch("/api/playlists", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ roomId, name, nickname }),
+        });
+        if (!res.ok) throw new Error();
+
+        const { playlist } = (await res.json()) as {
+          playlist: { id: string };
+        };
+        await refreshPlaylists();
+        return playlist.id;
+      } catch {
+        showToast("Gagal membuat playlist");
+        return null;
+      } finally {
+        setPlaylistBusy(false);
+      }
+    },
+    [roomId, nickname, refreshPlaylists, showToast],
+  );
+
+  const createPlaylistOnly = useCallback(
+    (name: string) => {
+      void createPlaylist(name).then((id) => {
+        if (id) showToast(`Playlist "${name}" dibuat`);
+      });
+    },
+    [createPlaylist, showToast],
+  );
+
+  /**
+   * Menyimpan lagu ke playlist tertentu.
+   *
+   * Playlist tujuannya sekarang dikirim eksplisit, dipilih lewat menu di
+   * AddToPlaylistButton. Sebelumnya dipilih memakai window.prompt, yang gagal
+   * tanpa pesan apa pun setelah pengguna mematikan dialog berulang di browser.
+   */
+  const addTrackToPlaylist = useCallback(
+    async (playlistId: string, track: Track) => {
+      try {
+        const res = await fetch(`/api/playlists/${playlistId}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ op: "addTrack", track }),
+        });
+        if (!res.ok) throw new Error();
+        await refreshPlaylists();
+        showToast(`"${track.title}" disimpan ke playlist`);
+      } catch {
+        showToast("Gagal menyimpan lagu ke playlist");
+      }
+    },
+    [refreshPlaylists, showToast],
+  );
+
+  const removeTrackFromPlaylist = useCallback(
+    async (itemId: string) => {
+      // Playlist mana pun boleh dikirim di URL: server mencari lagu yang
+      // dihapus berdasarkan id barisnya sendiri, bukan berdasarkan playlist.
+      const playlistId = playlists[0]?.id;
+      if (!playlistId) return;
+
+      try {
+        const res = await fetch(`/api/playlists/${playlistId}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ op: "removeTrack", itemId }),
+        });
+        if (!res.ok) throw new Error();
+        await refreshPlaylists();
+      } catch {
+        showToast("Gagal mengeluarkan lagu dari playlist");
+      }
+    },
+    [playlists, refreshPlaylists, showToast],
+  );
+
+  const enqueuePlaylist = useCallback(
+    async (playlistId: string) => {
+      setPlaylistBusy(true);
+      try {
+        const res = await fetch(`/api/playlists/${playlistId}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ op: "enqueue", roomId, nickname }),
+        });
+        if (!res.ok) throw new Error();
+        const { added } = (await res.json()) as { added: number };
+        showToast(`${added} lagu ditambahkan ke antrean`);
+      } catch {
+        showToast("Gagal memuat playlist ke antrean");
+      } finally {
+        setPlaylistBusy(false);
+      }
+    },
+    [roomId, nickname, showToast],
+  );
+
+  const deletePlaylist = useCallback(
+    async (playlistId: string) => {
+      setPlaylistBusy(true);
+      try {
+        const res = await fetch(`/api/playlists/${playlistId}`, {
+          method: "DELETE",
+        });
+        if (!res.ok) throw new Error();
+        await refreshPlaylists();
+      } catch {
+        showToast("Gagal menghapus playlist");
+      } finally {
+        setPlaylistBusy(false);
+      }
+    },
+    [refreshPlaylists, showToast],
+  );
+
+  /** Memasukkan satu lagu dari playlist ke antrean room. */
+  const enqueuePlaylistTrack = useCallback(
+    async (item: PlaylistItem) => {
+      await addToQueue({
+        videoId: item.video_id,
+        title: item.title,
+        artist: item.artist,
+        album: item.album,
+        durationMs: item.duration_ms,
+        thumbnailUrl: item.thumbnail_url,
+      });
+    },
+    [addToQueue],
+  );
+
+  /* ------------------------------------------------------------------ */
+  /* Render                                                              */
+  /* ------------------------------------------------------------------ */
+
+  const isPlaying = state?.is_playing ?? false;
+
+  const clockWarning = useMemo(() => {
+    if (!calibrated) return null;
+    // Offset besar bukan masalah — justru inilah yang dikoreksi. Ditampilkan
+    // hanya sebagai informasi saat menelusuri masalah sinkronisasi.
+    if (Math.abs(offsetMs) < 2000) return null;
+    return `Jam komputer ini selisih ${(offsetMs / 1000).toFixed(1)}s dari server — sudah dikoreksi otomatis.`;
+  }, [calibrated, offsetMs]);
+
+  return (
+    <div className="flex h-dvh flex-col">
+      {dialogOpen && (
+        <JoinDialog
+          roomName={roomName}
+          defaultNickname={nickname ?? ""}
+          onJoin={handleJoin}
+          // Bisa ditutup hanya kalau sudah bergabung, yaitu saat dialog ini
+          // dipakai untuk mengganti nama.
+          onCancel={joined ? () => setDialogOpen(false) : undefined}
+        />
+      )}
+
+      {/* Host hidden player. Harus tetap terpasang di DOM selama aplikasi hidup. */}
+      <div ref={playback.hostRef} className="yt-engine-host" aria-hidden />
+
+      {/* Header */}
+      <header className="flex flex-none items-center gap-3 border-b border-[var(--color-line)] px-4 py-3">
+        <div className="flex flex-none items-center gap-2">
+          <span className="grid h-7 w-7 place-items-center rounded-full bg-[var(--color-accent)] text-sm font-bold text-white">
+            ♪
+          </span>
+          <h1 className="hidden text-sm font-semibold sm:block">{roomName}</h1>
+        </div>
+
+        <div className="relative mx-auto w-full max-w-xl">
+          <SearchIcon className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--color-muted)]" />
+          <input
+            value={query}
+            placeholder="Cari lagu atau penyanyi"
+            onChange={(event) => setQuery(event.target.value)}
+            className="w-full rounded-full border border-[var(--color-line)] bg-[var(--color-surface-2)] py-2 pr-4 pl-9 text-sm outline-none transition focus:border-[var(--color-accent)]"
+          />
+        </div>
+
+        {/* Nickname bisa diklik untuk ganti nama — dialognya tidak lagi muncul
+            sendiri setiap pemuatan halaman, jadi perlu jalan masuk di sini. */}
+        <button
+          type="button"
+          onClick={() => setDialogOpen(true)}
+          title="Ganti nama"
+          className="flex-none rounded-lg px-2 py-1 text-right text-xs text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"
+        >
+          {nickname && <span className="block font-medium">{nickname}</span>}
+          <span className="block">{participants.length} online</span>
+        </button>
+      </header>
+
+      {/* Isi */}
+      <div className="flex min-h-0 flex-1">
+        {/* Kiri: hasil pencarian */}
+        <main className="min-w-0 flex-1 overflow-y-auto px-3 py-4 lg:px-6">
+          {clockWarning && (
+            <p className="mb-3 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-2 text-xs text-[var(--color-muted)]">
+              {clockWarning}
+            </p>
+          )}
+
+          {playback.error && (
+            <p className="mb-3 rounded-lg border border-[var(--color-accent)]/40 bg-[var(--color-surface)] px-3 py-2 text-xs text-[var(--color-accent)]">
+              {playback.error}
+            </p>
+          )}
+
+          <SearchResults
+            tracks={tracks}
+            loading={searching}
+            error={searchError}
+            query={submittedQuery || query}
+            pendingVideoIds={pendingVideoIds}
+            playlists={playlists}
+            onAdd={addToQueue}
+            onAddToPlaylist={addTrackToPlaylist}
+            onCreatePlaylist={createPlaylist}
+          />
+        </main>
+
+        {/* Kanan: antrean & playlist */}
+        <aside className="hidden w-[22rem] flex-none flex-col border-l border-[var(--color-line)] md:flex">
+          <div className="flex flex-none gap-1 border-b border-[var(--color-line)] px-3 py-2">
+            <TabButton
+              active={tab === "queue"}
+              onClick={() => setTab("queue")}
+              icon={<QueueIcon className="h-4 w-4" />}
+              label="Antrean"
+            />
+            <TabButton
+              active={tab === "playlists"}
+              onClick={() => setTab("playlists")}
+              icon={<PlaylistIcon className="h-4 w-4" />}
+              label="Playlist"
+            />
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto px-2 py-3">
+            {tab === "queue" ? (
+              loading ? (
+                <p className="px-2 text-sm text-[var(--color-muted)]">
+                  Memuat room...
+                </p>
+              ) : error ? (
+                <p className="px-2 text-sm text-[var(--color-accent)]">
+                  {error}
+                </p>
+              ) : (
+                <Queue
+                  currentItem={currentItem}
+                  upNext={upNext}
+                  history={history}
+                  onRemove={removeItem}
+                  onReorder={reorderQueue}
+                />
+              )
+            ) : (
+              <PlaylistPanel
+                playlists={playlists}
+                loading={playlistsLoading}
+                error={playlistsError}
+                busy={playlistBusy}
+                onCreate={createPlaylistOnly}
+                onEnqueue={enqueuePlaylist}
+                onDelete={deletePlaylist}
+                onLoadItems={loadItems}
+                onRemoveItem={removeTrackFromPlaylist}
+                onEnqueueTrack={enqueuePlaylistTrack}
+              />
+            )}
+          </div>
+        </aside>
+      </div>
+
+      {/*
+        Bilah ajakan membuka audio.
+        Sengaja TIDAK memblokir: antrean, pencarian, dan sisa aplikasi tetap
+        bisa dipakai. Lagunya pun sudah berjalan — hanya dibisukan — sehingga
+        PC ini tetap sinkron dan sekali klik langsung bersuara pada detik yang
+        tepat. Teksnya menyebut penyebabnya supaya tidak terbaca sebagai
+        aplikasi rusak saat lagu terlihat jalan tapi senyap.
+      */}
+      {playback.audioBlocked && (
+        <button
+          type="button"
+          onClick={enableAudio}
+          className="flex flex-none items-center justify-center gap-2 bg-[var(--color-accent)] px-4 py-2.5 text-xs font-medium text-white transition hover:brightness-110"
+        >
+          <VolumeIcon className="h-4 w-4" />
+          Audio dibisukan browser — klik untuk mendengarkan
+        </button>
+      )}
+
+      <PlayerBar
+        currentItem={currentItem}
+        isPlaying={isPlaying}
+        positionMs={playback.positionMs}
+        inAd={playback.inAd}
+        volume={playback.volume}
+        muted={playback.muted}
+        isConductor={isConductor}
+        listenerCount={participants.length}
+        playlists={playlists}
+        onTogglePlay={() =>
+          void control({ action: isPlaying ? "pause" : "play" })
+        }
+        onNext={() => void control({ action: "skip" })}
+        onPrev={() => void control({ action: "prev" })}
+        onSeek={(positionMs) => void control({ action: "seek", positionMs })}
+        onVolumeChange={playback.setVolume}
+        onToggleMuted={playback.toggleMuted}
+        onAddToPlaylist={addTrackToPlaylist}
+        onCreatePlaylist={createPlaylist}
+      />
+
+      {toast && (
+        <div className="pointer-events-none fixed bottom-24 left-1/2 z-40 -translate-x-1/2 rounded-full bg-[var(--color-surface-3)] px-4 py-2 text-xs shadow-lg">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TabButton({
+  active,
+  onClick,
+  icon,
+  label,
+}: {
+  active: boolean;
+  onClick: () => void;
+  icon: React.ReactNode;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition ${
+        active
+          ? "bg-[var(--color-surface-2)] text-[var(--color-text)]"
+          : "text-[var(--color-muted)] hover:text-[var(--color-text)]"
+      }`}
+    >
+      {icon}
+      {label}
+    </button>
+  );
+}

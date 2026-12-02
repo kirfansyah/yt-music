@@ -1,0 +1,11 @@
+# Supabase — ambil dari Project Settings > API
+NEXT_PUBLIC_SUPABASE_URL=https://xxxxxxxxxxxx.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJhbGciOi...
+SUPABASE_SERVICE_ROLE_KEY=eyJhbGciOi...
+
+# Room default yang dibuka dari halaman utama
+NEXT_PUBLIC_DEFAULT_ROOM=kantor
+
+# Versi klien InnerTube YouTube Music.
+# Kalau suatu hari search mulai gagal, perbarui nilai ini tanpa ubah kode.
+YTMUSIC_CLIENT_VERSION=1.20241127.01

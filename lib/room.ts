@@ -1,0 +1,524 @@
+import { getSupabaseAdmin } from "./supabase/server";
+import {
+  SORT_STEP,
+  computeInsertOrder,
+  renumbered,
+} from "./sort-order";
+import type { QueueItem, RoomState, Track } from "./types";
+
+/**
+ * Operasi tulis terhadap state room. HANYA untuk server (memakai service role).
+ *
+ * Dua aturan yang dipegang seluruh file ini:
+ *
+ * 1. `updated_at` selalu ditulis dari Date.now() milik Node, bukan now()
+ *    milik Postgres. Dengan begitu ia berada pada clock yang sama dengan
+ *    /api/time, yang dipakai klien untuk menghitung posisi lagu.
+ *
+ * 2. Setiap perubahan state menaikkan `version`, dan pembaruan selalu
+ *    disertai syarat `.eq("version", ...)`. Jadi pemeriksaan versi terjadi
+ *    di dalam satu pernyataan UPDATE di database — bukan baca-lalu-tulis
+ *    yang masih menyisakan celah balapan. Inilah yang membuat 30 PC yang
+ *    serentak melaporkan "lagu habis" hanya menghasilkan satu kali maju.
+ */
+
+
+/** Dilempar saat `version` yang dikirim klien sudah usang. */
+export class StaleVersionError extends Error {
+  constructor() {
+    super("Versi state sudah usang — ada klien lain yang mendahului.");
+    this.name = "StaleVersionError";
+  }
+}
+
+export class RoomNotFoundError extends Error {
+  constructor(roomId: string) {
+    super(`Room "${roomId}" tidak ditemukan.`);
+    this.name = "RoomNotFoundError";
+  }
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+/* ------------------------------------------------------------------ */
+/* Pembacaan                                                           */
+/* ------------------------------------------------------------------ */
+
+export async function loadState(roomId: string): Promise<RoomState> {
+  const { data, error } = await getSupabaseAdmin()
+    .from("room_state")
+    .select("*")
+    .eq("room_id", roomId)
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!data) throw new RoomNotFoundError(roomId);
+  return data as RoomState;
+}
+
+export async function loadItem(itemId: string): Promise<QueueItem | null> {
+  const { data, error } = await getSupabaseAdmin()
+    .from("queue_items")
+    .select("*")
+    .eq("id", itemId)
+    .maybeSingle();
+
+  if (error) throw error;
+  return (data as QueueItem) ?? null;
+}
+
+/**
+ * Lagu berikutnya: item yang belum pernah diputar, bukan yang sedang diputar,
+ * dan tidak ditandai tidak-bisa-diputar.
+ */
+async function loadNextUpNext(
+  roomId: string,
+  excludeItemId: string | null,
+): Promise<QueueItem | null> {
+  let query = getSupabaseAdmin()
+    .from("queue_items")
+    .select("*")
+    .eq("room_id", roomId)
+    .is("played_at", null)
+    .eq("unplayable", false)
+    .order("sort_order", { ascending: true })
+    .limit(1);
+
+  if (excludeItemId) query = query.neq("id", excludeItemId);
+
+  const { data, error } = await query;
+  if (error) throw error;
+  return (data?.[0] as QueueItem) ?? null;
+}
+
+/** Membuat room beserta barisan state-nya bila belum ada. */
+export async function ensureRoom(roomId: string): Promise<void> {
+  const admin = getSupabaseAdmin();
+
+  // ignoreDuplicates penting di kedua upsert: tanpa itu, setiap pemuatan
+  // halaman akan MENIMPA baris yang sudah ada — nama room yang sudah diatur
+  // akan tergantikan oleh id-nya, dan room_state yang sedang berjalan akan
+  // direset ke posisi nol.
+  const { error: roomError } = await admin
+    .from("rooms")
+    .upsert(
+      { id: roomId, name: roomId },
+      { onConflict: "id", ignoreDuplicates: true },
+    );
+  if (roomError) throw roomError;
+
+  const { error: stateError } = await admin
+    .from("room_state")
+    .upsert(
+      { room_id: roomId },
+      { onConflict: "room_id", ignoreDuplicates: true },
+    );
+  if (stateError) throw stateError;
+}
+
+/* ------------------------------------------------------------------ */
+/* Inti: pembaruan state dengan pemeriksaan versi                      */
+/* ------------------------------------------------------------------ */
+
+type StatePatch = Partial<
+  Pick<RoomState, "current_item_id" | "is_playing" | "position_ms">
+>;
+
+/**
+ * Menulis state baru, HANYA bila `version` di database masih sama dengan
+ * `fromVersion`. Syarat versi menempel pada pernyataan UPDATE itu sendiri,
+ * sehingga dua permintaan bersamaan tidak mungkin dua-duanya berhasil.
+ */
+async function commitState(
+  roomId: string,
+  fromVersion: number,
+  patch: StatePatch,
+): Promise<RoomState> {
+  const { data, error } = await getSupabaseAdmin()
+    .from("room_state")
+    .update({
+      ...patch,
+      updated_at: nowIso(),
+      version: fromVersion + 1,
+    })
+    .eq("room_id", roomId)
+    .eq("version", fromVersion)
+    .select()
+    .maybeSingle();
+
+  if (error) throw error;
+
+  // Tidak ada baris terpengaruh = versi sudah berubah sebelum kita sampai.
+  if (!data) throw new StaleVersionError();
+
+  return data as RoomState;
+}
+
+/**
+ * Posisi lagu menurut state, dihitung di sisi server.
+ *
+ * Dipakai saat pause supaya posisi yang tersimpan adalah posisi sebenarnya
+ * ketika tombol ditekan, bukan posisi lama saat state terakhir ditulis.
+ */
+function derivePositionMs(state: RoomState, durationMs?: number): number {
+  const elapsed = state.is_playing
+    ? Date.now() - new Date(state.updated_at).getTime()
+    : 0;
+
+  const position = Math.max(0, state.position_ms + elapsed);
+  return durationMs && durationMs > 0
+    ? Math.min(position, durationMs)
+    : position;
+}
+
+/* ------------------------------------------------------------------ */
+/* Antrean                                                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Menambahkan lagu ke antrean.
+ *
+ * Bila room sedang tidak memutar apa pun, lagu ini langsung dijadikan lagu
+ * aktif dan pemutaran dimulai — supaya orang pertama yang menambah lagu tidak
+ * perlu menekan play lagi.
+ */
+export async function addToQueue(
+  roomId: string,
+  track: Track,
+  addedBy: string,
+): Promise<QueueItem> {
+  const admin = getSupabaseAdmin();
+
+  const { data: last, error: lastError } = await admin
+    .from("queue_items")
+    .select("sort_order")
+    .eq("room_id", roomId)
+    .is("played_at", null)
+    .order("sort_order", { ascending: false })
+    .limit(1);
+  if (lastError) throw lastError;
+
+  const sortOrder = ((last?.[0]?.sort_order as number) ?? 0) + SORT_STEP;
+
+  const { data: inserted, error: insertError } = await admin
+    .from("queue_items")
+    .insert({
+      room_id: roomId,
+      video_id: track.videoId,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      duration_ms: track.durationMs,
+      thumbnail_url: track.thumbnailUrl,
+      added_by: addedBy,
+      sort_order: sortOrder,
+    })
+    .select()
+    .single();
+  if (insertError) throw insertError;
+
+  const item = inserted as QueueItem;
+
+  const state = await loadState(roomId);
+  if (!state.current_item_id) {
+    try {
+      await commitState(roomId, state.version, {
+        current_item_id: item.id,
+        is_playing: true,
+        position_ms: 0,
+      });
+    } catch (error) {
+      // Klien lain sudah memulai pemutaran lebih dulu. Lagu kita tetap masuk
+      // antrean, jadi ini bukan kegagalan — cukup diabaikan.
+      if (!(error instanceof StaleVersionError)) throw error;
+    }
+  }
+
+  return item;
+}
+
+export async function removeFromQueue(
+  roomId: string,
+  itemId: string,
+): Promise<void> {
+  const state = await loadState(roomId);
+
+  // Menghapus lagu yang sedang diputar artinya maju ke lagu berikutnya dulu,
+  // supaya tidak ada foreign key yang menggantung ke baris yang dihapus.
+  if (state.current_item_id === itemId) {
+    await advanceRoom(roomId, null);
+  }
+
+  const { error } = await getSupabaseAdmin()
+    .from("queue_items")
+    .delete()
+    .eq("room_id", roomId)
+    .eq("id", itemId);
+  if (error) throw error;
+}
+
+/**
+ * Memindahkan satu item ke antara dua tetangga.
+ *
+ * Karena sort_order bertipe double precision, memindahkan item hanya perlu
+ * menulis SATU baris: nilai tengah di antara tetangganya. Tidak perlu menomori
+ * ulang seluruh antrean, sehingga dua orang bisa menata urutan bersamaan tanpa
+ * saling menimpa.
+ */
+export async function reorderQueue(
+  roomId: string,
+  itemId: string,
+  prevItemId: string | null,
+  nextItemId: string | null,
+): Promise<void> {
+  const admin = getSupabaseAdmin();
+
+  async function readOrders(
+    ids: string[],
+  ): Promise<Map<string, number>> {
+    const map = new Map<string, number>();
+    if (ids.length === 0) return map;
+
+    const { data, error } = await admin
+      .from("queue_items")
+      .select("id, sort_order")
+      .eq("room_id", roomId)
+      .in("id", ids);
+    if (error) throw error;
+
+    for (const row of data ?? []) {
+      map.set(row.id as string, row.sort_order as number);
+    }
+    return map;
+  }
+
+  const neighbourIds = [prevItemId, nextItemId].filter(
+    (id): id is string => typeof id === "string",
+  );
+
+  let orders = await readOrders(neighbourIds);
+
+  let target = computeInsertOrder(
+    prevItemId ? (orders.get(prevItemId) ?? null) : null,
+    nextItemId ? (orders.get(nextItemId) ?? null) : null,
+  );
+
+  // Jarak kedua tetangga sudah terlalu rapat untuk disisipi dengan aman.
+  // Nomori ulang daftar lebih dulu, lalu baca ulang dan hitung kembali.
+  if (target === "renumber") {
+    await renumberUpNext(roomId);
+    orders = await readOrders(neighbourIds);
+    target = computeInsertOrder(
+      prevItemId ? (orders.get(prevItemId) ?? null) : null,
+      nextItemId ? (orders.get(nextItemId) ?? null) : null,
+    );
+  }
+
+  // Tidak ada tetangga yang dikenal: urutan tidak perlu diubah.
+  if (target === null || target === "renumber") return;
+
+  const { error } = await admin
+    .from("queue_items")
+    .update({ sort_order: target })
+    .eq("room_id", roomId)
+    .eq("id", itemId);
+  if (error) throw error;
+}
+
+/**
+ * Menomori ulang seluruh daftar "Berikutnya" menjadi 1000, 2000, 3000, ...
+ *
+ * Diperlukan karena menyisipkan berulang di antara dua tetangga yang sama terus
+ * membelah jaraknya, dan pada akhirnya presisi double habis sehingga dua lagu
+ * bisa berakhir dengan sort_order identik. Urutannya lalu menjadi tidak menentu
+ * dan bisa berubah antar pemuatan halaman.
+ *
+ * Urutan yang terlihat pengguna TIDAK berubah — hanya nomornya yang dirapikan.
+ */
+async function renumberUpNext(roomId: string): Promise<void> {
+  const admin = getSupabaseAdmin();
+
+  const { data, error } = await admin
+    .from("queue_items")
+    .select("id")
+    .eq("room_id", roomId)
+    .is("played_at", null)
+    .order("sort_order", { ascending: true });
+  if (error) throw error;
+
+  const rows = data ?? [];
+
+  for (let index = 0; index < rows.length; index += 1) {
+    const { error: updateError } = await admin
+      .from("queue_items")
+      .update({ sort_order: renumbered(index) })
+      .eq("id", rows[index].id as string);
+    if (updateError) throw updateError;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Maju ke lagu berikutnya                                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Memajukan room ke lagu berikutnya.
+ *
+ * `expectedVersion` dikirim oleh klien conductor saat mendeteksi lagu habis.
+ * Bila sudah usang, StaleVersionError dilempar dan pemanggil membalas 409 —
+ * itu kejadian normal, bukan kesalahan: artinya ada yang sudah memajukan.
+ *
+ * Kirim null untuk aksi yang dipicu manusia (tombol skip), yang memang harus
+ * berlaku terhadap state apa pun yang berlaku saat itu.
+ */
+export async function advanceRoom(
+  roomId: string,
+  expectedVersion: number | null,
+): Promise<RoomState> {
+  const state = await loadState(roomId);
+
+  if (expectedVersion !== null && expectedVersion !== state.version) {
+    throw new StaleVersionError();
+  }
+
+  const outgoingId = state.current_item_id;
+  const next = await loadNextUpNext(roomId, outgoingId);
+
+  const newState = await commitState(roomId, state.version, {
+    current_item_id: next?.id ?? null,
+    is_playing: Boolean(next),
+    position_ms: 0,
+  });
+
+  // Tandai lagu yang baru selesai SETELAH state berhasil ditulis, supaya
+  // permintaan yang kalah balapan tidak ikut mengubah riwayat.
+  if (outgoingId) {
+    const { error } = await getSupabaseAdmin()
+      .from("queue_items")
+      .update({ played_at: nowIso() })
+      .eq("id", outgoingId);
+    if (error) throw error;
+  }
+
+  return newState;
+}
+
+/** Kembali ke lagu sebelumnya, atau ulang dari awal bila baru mulai. */
+export async function previousTrack(roomId: string): Promise<RoomState> {
+  const admin = getSupabaseAdmin();
+  const state = await loadState(roomId);
+
+  const current = state.current_item_id
+    ? await loadItem(state.current_item_id)
+    : null;
+  const position = derivePositionMs(state, current?.duration_ms);
+
+  // Perilaku yang sudah jadi kebiasaan di pemutar musik: kalau lagu sudah
+  // jalan lebih dari 3 detik, tombol "sebelumnya" mengulang lagu ini dulu.
+  const RESTART_WINDOW_MS = 3000;
+  if (current && position > RESTART_WINDOW_MS) {
+    return commitState(roomId, state.version, { position_ms: 0 });
+  }
+
+  const { data, error } = await admin
+    .from("queue_items")
+    .select("*")
+    .eq("room_id", roomId)
+    .not("played_at", "is", null)
+    .order("played_at", { ascending: false })
+    .limit(1);
+  if (error) throw error;
+
+  const previous = (data?.[0] as QueueItem) ?? null;
+  if (!previous) {
+    return commitState(roomId, state.version, { position_ms: 0 });
+  }
+
+  const newState = await commitState(roomId, state.version, {
+    current_item_id: previous.id,
+    is_playing: true,
+    position_ms: 0,
+  });
+
+  // Jadikan lagu itu "belum diputar" lagi agar tidak muncul ganda di riwayat.
+  // Lagu yang tadinya aktif played_at-nya masih null, jadi ia otomatis kembali
+  // ke daftar berikutnya sesuai sort_order-nya.
+  const { error: clearError } = await admin
+    .from("queue_items")
+    .update({ played_at: null })
+    .eq("id", previous.id);
+  if (clearError) throw clearError;
+
+  return newState;
+}
+
+/* ------------------------------------------------------------------ */
+/* Kontrol pemutaran                                                   */
+/* ------------------------------------------------------------------ */
+
+export async function play(roomId: string): Promise<RoomState> {
+  const state = await loadState(roomId);
+  if (state.is_playing) return state;
+  // position_ms sudah menyimpan posisi saat dijeda, jadi cukup setel ulang
+  // updated_at lewat commitState dan hitungan waktu berjalan lagi dari sana.
+  return commitState(roomId, state.version, { is_playing: true });
+}
+
+export async function pause(roomId: string): Promise<RoomState> {
+  const state = await loadState(roomId);
+  if (!state.is_playing) return state;
+
+  const current = state.current_item_id
+    ? await loadItem(state.current_item_id)
+    : null;
+
+  return commitState(roomId, state.version, {
+    is_playing: false,
+    position_ms: derivePositionMs(state, current?.duration_ms),
+  });
+}
+
+export async function seek(
+  roomId: string,
+  positionMs: number,
+): Promise<RoomState> {
+  const state = await loadState(roomId);
+
+  const current = state.current_item_id
+    ? await loadItem(state.current_item_id)
+    : null;
+
+  const clamped = Math.max(
+    0,
+    current?.duration_ms
+      ? Math.min(positionMs, current.duration_ms)
+      : positionMs,
+  );
+
+  return commitState(roomId, state.version, { position_ms: clamped });
+}
+
+/**
+ * Menandai sebuah lagu tidak bisa diputar (mis. dibatasi embed), lalu
+ * melewatinya bila itu yang sedang aktif.
+ *
+ * Dipicu dari onError IFrame API kode 101/150.
+ */
+export async function reportUnplayable(
+  roomId: string,
+  itemId: string,
+): Promise<RoomState> {
+  const { error } = await getSupabaseAdmin()
+    .from("queue_items")
+    .update({ unplayable: true })
+    .eq("room_id", roomId)
+    .eq("id", itemId);
+  if (error) throw error;
+
+  const state = await loadState(roomId);
+  if (state.current_item_id !== itemId) return state;
+
+  return advanceRoom(roomId, state.version);
+}

@@ -1,0 +1,362 @@
+# Musik Kantor — Pemutar Musik Bersama
+
+Pemutar musik bergaya YouTube Music untuk dipakai bersama di kantor. Satu
+antrean untuk semua: siapa pun menambahkan lagu, dan **semua komputer
+mendengar lagu yang sama pada detik yang sama**.
+
+Dirancang untuk ±30 PC dan berjalan **seluruhnya di free tier**.
+
+---
+
+## Cara kerjanya
+
+```
+                    VERCEL (free)                SUPABASE (free)
+              +--------------------+         +--------------------+
+   TULIS ---> | /api/room/.../*    | ------> | Postgres           |
+              | /api/search        |         |  rooms             |
+              | /api/time          |         |  room_state        |
+              +--------------------+         |  queue_items       |
+                                             |  playlists         |
+   BACA ------------------------------------>|                    |
+   KABAR <-----------------------------------| Realtime (WS)      |
+                                             +--------------------+
+         PC-A        PC-B        PC-C   ... 30 PC
+      [hidden YouTube IFrame player di tiap browser]
+                        |
+                 audio: YouTube CDN -> browser langsung
+```
+
+**Audio tidak pernah lewat server.** Setiap browser punya hidden YouTube
+IFrame player resmi. Server hanya mencatat *"lagu X berada di posisi P pada
+waktu T"*, lalu setiap klien menghitung sendiri posisi yang seharusnya dan
+menyesuaikan playernya.
+
+Akibatnya:
+
+- Biaya bandwidth server **nol**
+- Google yang menangani PO token, SABR, dan signature — jadi **tidak ada
+  perawatan rutin** dan tidak akan rusak sendiri saat YouTube berubah
+- Pembacaan data langsung dari browser ke Supabase, dan realtime lewat
+  WebSocket Supabase, sehingga **Vercel tidak pernah menahan koneksi terbuka**
+
+### Konsekuensi yang perlu diketahui
+
+| Hal | Keterangan |
+|---|---|
+| **Iklan** | Pengguna non-Premium akan kena iklan sesekali. PC itu akan tertinggal selama iklan, lalu **menyusul otomatis** setelah selesai. PC lain tidak terpengaruh. |
+| **Perlu 1x klik** | Browser hanya mengizinkan audio dimulai akibat gerakan pengguna. Pada kunjungan pertama itu tombol "Gabung"; setelahnya nama tidak ditanya lagi dan izin audio diminta lewat bilah kecil yang tidak memblokir apa pun. |
+| **Track tertentu** | Sebagian kecil lagu dilarang disematkan oleh pemiliknya; lagu seperti itu ditandai dan **dilewati otomatis**. |
+
+---
+
+## Setup
+
+### 1. Buat project Supabase
+
+1. Daftar di [supabase.com](https://supabase.com), buat project baru (plan Free).
+2. Buka **SQL Editor**, tempel seluruh isi
+   [`supabase/migrations/0001_init.sql`](supabase/migrations/0001_init.sql),
+   lalu jalankan. Skrip ini membuat tabel, **hak akses (GRANT)**, policy RLS,
+   dan mendaftarkan tabel ke Realtime. Aman dijalankan berulang — kalau
+   nanti ada yang perlu diperbaiki, cukup jalankan ulang seluruh filenya.
+3. Buka **Project Settings → API**, catat tiga nilai:
+   - Project URL
+   - `anon` public key
+   - `service_role` secret key
+
+### 2. Jalankan di komputer sendiri
+
+```bash
+npm install
+cp .env.example .env.local     # lalu isi nilainya
+npm run dev
+```
+
+Buka <http://localhost:3000>.
+
+### 3. Deploy ke Vercel
+
+```bash
+npx vercel
+```
+
+Lalu di dashboard Vercel → **Settings → Environment Variables**, isi:
+
+| Variable | Nilai |
+|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | Project URL dari Supabase |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | anon public key |
+| `SUPABASE_SERVICE_ROLE_KEY` | service_role secret key |
+| `NEXT_PUBLIC_DEFAULT_ROOM` | `kantor` |
+
+Bagikan URL hasil deploy ke 30 PC. Selesai.
+
+> **Catatan:** project Supabase free akan **pause setelah 7 hari tanpa
+> aktivitas**. Untuk pemakaian harian di kantor ini tidak jadi masalah; kalau
+> sempat pause, aktifkan kembali dari dashboard Supabase.
+
+---
+
+## Pemakaian
+
+- **Room**: URL `/room/kantor`. Mau room terpisah per divisi? Buka
+  `/room/apa-saja` — room baru dibuat otomatis.
+- **Masuk**: isi nama sekali. Kunjungan berikutnya **tidak ditanya lagi** —
+  nama tersimpan di browser. Klik nama di kanan atas untuk menggantinya.
+- **Menambah lagu**: cari, lalu tekan **Antre**. Semua PC langsung melihatnya.
+- **Menata antrean**: **geser (drag and drop)** baris di daftar Berikutnya.
+  Tombol panah juga tetap ada untuk perangkat sentuh dan pemakaian keyboard.
+- **Kontrol** (play/pause/skip/geser posisi): berlaku untuk **seluruh room**.
+- **Volume & mute**: **lokal di tiap PC**, disimpan di browser masing-masing.
+  Mengubahnya tidak mengganggu orang lain.
+- **Playlist**: tekan ikon playlist di baris hasil pencarian (atau di player bar
+  untuk menyimpan lagu yang sedang diputar), lalu pilih playlist tujuannya.
+  Klik sebuah playlist untuk membuka isinya — di sana lagu bisa dikeluarkan atau
+  diantre satu per satu. **Antre semua** memuat seisi playlist.
+
+### Kalau audio tidak terdengar saat halaman dibuka
+
+Browser hanya mengizinkan audio dimulai sebagai akibat klik. Saat autoplay
+diblokir, lagu **tetap diputar dalam keadaan bisu** sehingga PC itu tetap
+sinkron, dan muncul bilah merah *"Audio dibisukan browser — klik untuk
+mendengarkan"*. Sekali klik, audio langsung terdengar pada detik yang tepat.
+
+Bilah itu tidak muncul di PC yang pemakainya memang sengaja membisukan.
+
+---
+
+## Arsitektur sinkronisasi
+
+Tiga hal di bawah ini yang membuat sinkronisasi benar-benar terasa tepat.
+
+### 1. Koreksi selisih jam antar PC
+
+Jam Windows antar komputer bisa selisih beberapa detik. Karena posisi lagu
+dihitung dari selisih waktu, memakai `Date.now()` mentah akan membuat setiap
+PC meleset sebesar error jamnya sendiri.
+
+`lib/sync/clock.ts` mengukur offset ke `/api/time` dengan cara ala NTP: ambil
+5 sampel, pakai yang **round-trip-nya tercepat** (bukan reratanya — sampel
+tercepat paling sedikit terkena antrean jaringan, jadi asumsi latensi simetris
+paling mendekati benar di sana).
+
+Konsekuensinya seluruh kode server menulis `updated_at` memakai `Date.now()`
+dari Node, **bukan** `now()` milik Postgres, supaya semuanya berada pada satu
+kerangka waktu.
+
+### 2. Koreksi drift bertingkat
+
+Di `lib/sync/engine.ts`, diperiksa setiap 1 detik:
+
+| Selisih | Tindakan |
+|---|---|
+| > 1500 ms | `seekTo()` — seek paksa |
+| 300–1500 ms | ubah `playbackRate` ke 1.05 / 0.95 — lagu tetap mengalir, tidak terdengar |
+| < 300 ms | diamkan, dan pulihkan kecepatan ke 1.0 |
+
+Dukungan kecepatan pecahan **diuji saat runtime**, karena tidak semua player
+menghormati nilai seperti 1.05. Bila tidak didukung, selisih menengah sengaja
+**dibiarkan** — seek yang terlalu sering lebih mengganggu daripada selisih
+yang sebenarnya tidak terdengar.
+
+### 3. Conductor + pemeriksaan versi
+
+Vercel tidak punya proses yang hidup terus, jadi tidak ada yang bisa memajukan
+antrean saat lagu habis. Pekerjaan itu diberikan ke salah satu browser:
+peserta paling lama bergabung, dipilih lewat Supabase Presence.
+
+Tapi mengandalkan itu saja rapuh. Jadi `room_state.version` dinaikkan pada
+setiap perubahan, dan setiap UPDATE menyertakan syarat `version` **di dalam
+pernyataan SQL-nya**. Dua permintaan bersamaan tidak mungkin dua-duanya
+berhasil — yang kalah dibalas `409`, yang merupakan hasil **normal**, bukan
+error.
+
+Inilah yang menjamin satu lagu berakhir hanya memajukan antrean **satu
+langkah**, bukan tiga puluh.
+
+---
+
+## Pengujian
+
+```bash
+npm test         # 45 unit test: sinkronisasi + penataan urutan antrean
+npm run build    # produksi + typecheck
+npm run db:check # validasi migration terhadap Postgres sungguhan (butuh Docker)
+```
+
+Unit test mencakup hal yang tidak mungkin diperiksa dengan mata di browser —
+termasuk pembuktian bahwa dua PC dengan selisih jam 30 detik menghitung posisi
+target yang **identik**, dan bahwa menggeser lagu ke posisi paling bawah benar-
+benar mendarat di akhir (bukan kedua dari akhir, kesalahan khas kalau item yang
+ditarik tidak dikeluarkan dari daftar lebih dulu).
+
+`npm run db:check` menjalankan migration di container Postgres sekali pakai.
+Ini penting karena **`npm test` dan `npm run build` tidak menyentuh database
+sama sekali**, jadi keduanya tidak bisa menangkap kesalahan SQL. Yang diperiksa:
+
+1. migration jalan tanpa error di database kosong
+2. migration jalan ulang tanpa error (idempoten)
+3. `anon` hanya punya `SELECT`, `service_role` punya keempat hak
+4. `anon` benar-benar ditolak saat mencoba menulis
+
+Jalankan ini setiap kali menyentuh `0001_init.sql`.
+
+### Uji manual yang masih perlu dilakukan
+
+Setelah Supabase terisi, buka **3 jendela browser** dengan nama berbeda:
+
+| Uji | Yang harus terjadi |
+|---|---|
+| Tambah lagu dari jendela A | Muncul instan di B dan C |
+| Tekan skip di B | A dan C ikut skip, **tepat satu kali** (bukan 3x) |
+| Biarkan satu lagu habis | Maju **tepat satu lagu** |
+| Bandingkan posisi | Selisih antar jendela < 300 ms |
+| Geser jam Windows satu PC maju 30 detik | Tetap sinkron — ini yang membuktikan koreksi offset bekerja |
+| Tutup jendela conductor | Jendela lain mengambil alih, lagu berikutnya tetap jalan |
+| Putus koneksi satu PC sebentar | Setelah tersambung, langsung menyusul posisi room |
+
+---
+
+## Troubleshooting
+
+### `42501 permission denied for table rooms`
+
+```
+[queue:GET] { code: '42501', message: 'permission denied for table rooms' }
+```
+
+**Jalankan ulang seluruh isi `supabase/migrations/0001_init.sql`.**
+
+Penyebabnya hak akses tabel belum diberikan. Sejak **30 Oktober 2026**,
+Supabase tidak lagi memberi tabel baru di schema `public` hak akses Data API
+secara otomatis — setiap tabel butuh `GRANT` eksplisit, dan itu sekarang sudah
+ada di dalam migration.
+
+Yang penting dipahami: **`GRANT` dan RLS adalah dua lapisan berbeda, dan
+keduanya harus ada.**
+
+| Lapisan | Menentukan |
+|---|---|
+| `GRANT` | boleh/tidak sebuah role menyentuh tabelnya sama sekali |
+| Policy RLS | baris mana yang boleh dilihat role itu |
+
+Punya policy tanpa `GRANT` tetap menghasilkan 42501.
+
+Jangan tergoda menuruti `hint` di pesan errornya saja (`GRANT ... ON
+public.rooms TO service_role`). Itu hanya menyebut tabel pertama yang
+tersentuh, jadi error berikutnya akan muncul satu per satu — dan `anon`
+juga butuh `SELECT`, yang kalau kurang membuat **Realtime diam tanpa error
+sama sekali**. Migration sudah memberikan keduanya sekaligus.
+
+Memeriksa hasilnya di SQL Editor:
+
+```sql
+select grantee, table_name,
+       string_agg(privilege_type, ', ' order by privilege_type) as privileges
+from information_schema.role_table_grants
+where table_schema = 'public'
+  and grantee in ('anon', 'service_role')
+group by grantee, table_name
+order by grantee, table_name;
+```
+
+Yang benar: `service_role` punya `DELETE, INSERT, SELECT, UPDATE` di kelima
+tabel, dan `anon` **hanya `SELECT`**. Kalau `anon` punya hak tulis, itu
+masalah keamanan — anon key tertanam di bundle browser dan bisa dibaca siapa
+pun.
+
+### Antrean tidak ikut berubah di PC lain
+
+Gejala paling menipu, karena **tidak memunculkan error apa pun**. Hampir selalu
+karena `anon` kehilangan hak `SELECT`: Realtime memeriksa hak akses sebagai
+role yang berlangganan, dan kalau ditolak ia hanya diam. Jalankan query
+pemeriksaan di atas, lalu jalankan ulang migration bila perlu.
+
+### `Cannot find module './638.js'` atau semua `/_next/static/*` jadi 404
+
+```
+Error: Cannot find module './638.js'
+Require stack:
+- .next/server/webpack-runtime.js
+- .next/server/app/api/time/route.js
+```
+
+**Hentikan dev server, lalu jalankan `npm run dev:clean`.**
+
+Penyebabnya artefak build yang tertinggal: menjalankan `npm run build`
+(produksi) lalu `npm run dev` di direktori yang sama membuat `.next` berisi
+campuran keduanya. Dev server lalu memuat file produksi yang menunjuk nomor
+chunk dari build lama — chunk yang sudah tidak ada.
+
+Gejala pengenalnya: **setiap** permintaan jadi 500, termasuk route paling
+sederhana seperti `/api/time` yang tidak punya dependency apa pun, dan semua
+`/_next/static/*` balik 404.
+
+Kalau pernah menjalankan `npm run build`, pakai `npm run dev:clean` alih-alih
+`npm run dev` untuk kembali ke mode pengembangan.
+
+### Pencarian lagu gagal
+
+Perbarui `YTMUSIC_CLIENT_VERSION` — lihat bagian Pemeliharaan di bawah.
+
+---
+
+## Struktur kode
+
+```
+app/
+  room/[roomId]/page.tsx          halaman room
+  api/
+    search/                       pencarian YouTube Music
+    time/                         referensi waktu untuk koreksi jam
+    room/[roomId]/
+      queue/                      tambah / hapus / urutkan antrean
+      control/                    play, pause, seek, skip, prev
+      advance/                    maju otomatis (wajib pakai version)
+      report-unplayable/          lapor lagu yang dilarang disematkan
+    playlists/                    playlist tersimpan
+
+lib/
+  ytmusic.ts                      klien InnerTube WEB_REMIX
+  room.ts                         semua mutasi state + pemeriksaan versi
+  playlists.ts                    operasi playlist
+  sync/clock.ts                   estimasi offset jam ala NTP
+  sync/engine.ts                  perhitungan posisi + keputusan koreksi
+  youtube-iframe.ts               pemuat IFrame API + tipe player
+  nickname.ts                     nickname & volume lokal per PC
+
+hooks/
+  useRoomState.ts                 langganan realtime state + antrean
+  usePresence.ts                  daftar pendengar + pemilihan conductor
+  useServerClock.ts               pembaca waktu server terkoreksi
+  useYouTubeEngine.ts             hidden player + probe dukungan nudge
+  useSyncedPlayback.ts            loop koreksi drift + penanganan iklan
+  usePlaylists.ts                 playlist tersimpan
+
+lib/sort-order.ts                 perhitungan sort_order (server + klien)
+  lib/queue-order.ts                terjemahan hasil drag-and-drop
+
+components/
+  AddToPlaylistButton.tsx           menu pilih playlist (pengganti window.prompt)
+  PlaylistPanel.tsx                 daftar playlist + tampilan isinya
+  Queue.tsx                         antrean dengan drag-and-drop
+
+tests/sync-engine.test.ts         unit test logika sinkronisasi
+tests/queue-order.test.ts         unit test penataan urutan antrean
+supabase/migrations/0001_init.sql skema + GRANT + RLS + realtime
+```
+
+---
+
+## Pemeliharaan
+
+Satu-satunya bagian yang sewaktu-waktu bisa perlu disesuaikan adalah versi
+klien API pencarian YouTube Music. Kalau suatu hari pencarian mulai gagal,
+ubah env berikut di Vercel — **tanpa perlu ubah kode**:
+
+```
+YTMUSIC_CLIENT_VERSION=1.20241127.01
+```
+
+Nilai terbarunya bisa dilihat dari `music.youtube.com` di DevTools.
