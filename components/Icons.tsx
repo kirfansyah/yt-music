@@ -224,3 +224,40 @@ export function SpeakerOffIcon({ className = base }: Props) {
     </svg>
   );
 }
+
+/** Ikon lirik — kutipan/teks bernada. */
+export function LyricsIcon({ className = base }: Props) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      aria-hidden
+    >
+      <path d="M4 6h10M4 10h13M4 14h7" />
+      <path d="M17 13v6" />
+      <circle cx="15" cy="19" r="2" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+/** Ikon aktivitas — garis waktu. */
+export function ActivityIcon({ className = base }: Props) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      aria-hidden
+    >
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </svg>
+  );
+}

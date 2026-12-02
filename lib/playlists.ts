@@ -76,6 +76,7 @@ export async function enqueuePlaylist(
   roomId: string,
   playlistId: string,
   addedBy: string,
+  addedByClientId: string | null = null,
 ): Promise<number> {
   const { data, error } = await getSupabaseAdmin()
     .from("playlist_items")
@@ -98,6 +99,7 @@ export async function enqueuePlaylist(
         thumbnailUrl: item.thumbnail_url,
       },
       addedBy,
+      addedByClientId,
     );
   }
 

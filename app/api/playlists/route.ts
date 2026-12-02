@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { createPlaylist } from "@/lib/playlists";
 import { ensureRoom } from "@/lib/room";
 import { errorResponse, readJson, sanitizeNickname } from "@/lib/api-helpers";
+import { requireAdmin } from "@/lib/auth";
+import { logActivity } from "@/lib/activity";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,6 +12,9 @@ type Body = { roomId?: string; name?: string; nickname?: string };
 
 /** POST — membuat playlist baru di sebuah room. */
 export async function POST(request: Request) {
+  const denied = await requireAdmin();
+  if (denied) return denied;
+
   const body = await readJson<Body>(request);
 
   const roomId = body?.roomId?.trim();
@@ -29,6 +34,13 @@ export async function POST(request: Request) {
       name,
       sanitizeNickname(body?.nickname),
     );
+    logActivity(roomId, {
+      actor: sanitizeNickname(body?.nickname),
+      isAdmin: true,
+      action: "playlist_create",
+      detail: name,
+    });
+
     return NextResponse.json({ playlist });
   } catch (error) {
     return errorResponse(error, "playlists:POST");

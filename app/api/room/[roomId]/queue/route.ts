@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
 import {
   addToQueue,
+  canDeleteOwnItem,
   ensureRoom,
   loadState,
   removeFromQueue,
   reorderQueue,
 } from "@/lib/room";
 import { errorResponse, readJson, sanitizeNickname } from "@/lib/api-helpers";
+import { isAdminRequest, requireAdmin } from "@/lib/auth";
+import { logActivity } from "@/lib/activity";
 import { getSupabaseAdmin } from "@/lib/supabase/server";
 import type { Track } from "@/lib/types";
 
@@ -14,6 +17,9 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 type Params = { params: Promise<{ roomId: string }> };
+
+/** Header tempat klien mengirim identitas tabnya. */
+const CLIENT_ID_HEADER = "x-client-id";
 
 /**
  * GET — mengembalikan state + antrean sekaligus.
@@ -46,9 +52,14 @@ export async function GET(_request: Request, { params }: Params) {
   }
 }
 
-type PostBody = { track?: Track; nickname?: string };
+type PostBody = { track?: Track; nickname?: string; clientId?: string };
 
-/** POST — menambahkan satu lagu ke akhir antrean. */
+/**
+ * POST — menambahkan satu lagu ke akhir antrean.
+ *
+ * SENGAJA TERBUKA untuk semua orang. Inilah satu-satunya aksi yang boleh
+ * dilakukan non-pengatur, dan seluruh gunanya aplikasi ini bergantung padanya.
+ */
 export async function POST(request: Request, { params }: Params) {
   const { roomId } = await params;
   const body = await readJson<PostBody>(request);
@@ -60,6 +71,11 @@ export async function POST(request: Request, { params }: Params) {
       { status: 400 },
     );
   }
+
+  // clientId dipakai nanti untuk menentukan siapa yang boleh mengeluarkan lagu
+  // ini kembali. Diambil dari header, bukan body, supaya satu sumber saja.
+  const clientId =
+    request.headers.get(CLIENT_ID_HEADER)?.trim().slice(0, 64) || null;
 
   try {
     await ensureRoom(roomId);
@@ -74,14 +90,32 @@ export async function POST(request: Request, { params }: Params) {
         thumbnailUrl: track.thumbnailUrl ?? null,
       },
       sanitizeNickname(body?.nickname),
+      clientId,
     );
+
+    logActivity(roomId, {
+      actor: sanitizeNickname(body?.nickname),
+      isAdmin: await isAdminRequest(),
+      action: "queue_add",
+      detail: track.title,
+    });
+
     return NextResponse.json({ item });
   } catch (error) {
     return errorResponse(error, "queue:POST");
   }
 }
 
-/** DELETE — mengeluarkan satu lagu dari antrean. */
+/**
+ * DELETE — mengeluarkan satu lagu dari antrean.
+ *
+ * Dua jalur yang diizinkan:
+ *   1. Pengatur — boleh mengeluarkan lagu apa pun
+ *   2. Penambahnya sendiri — hanya lagunya, dan hanya selama belum diputar
+ *
+ * Selain itu 403. Perhatikan pemeriksaannya ada DI SINI, di server: tombol yang
+ * disembunyikan di tampilan bukan kontrol akses.
+ */
 export async function DELETE(request: Request, { params }: Params) {
   const { roomId } = await params;
   const itemId = new URL(request.url).searchParams.get("itemId");
@@ -93,8 +127,35 @@ export async function DELETE(request: Request, { params }: Params) {
     );
   }
 
+  const admin = await isAdminRequest();
+
   try {
+    if (!admin) {
+      const clientId =
+        request.headers.get(CLIENT_ID_HEADER)?.trim().slice(0, 64) || null;
+
+      const allowed = await canDeleteOwnItem(roomId, itemId, clientId);
+      if (!allowed) {
+        return NextResponse.json(
+          {
+            error:
+              "Hanya pengatur yang bisa mengeluarkan lagu ini. Lagu yang kamu " +
+              "tambahkan sendiri hanya bisa dikeluarkan sebelum mulai diputar.",
+            forbidden: true,
+          },
+          { status: 403 },
+        );
+      }
+    }
+
     await removeFromQueue(roomId, itemId);
+
+    logActivity(roomId, {
+      actor: request.headers.get("x-actor")?.trim() || "anon",
+      isAdmin: admin,
+      action: "queue_remove",
+    });
+
     return NextResponse.json({ ok: true });
   } catch (error) {
     return errorResponse(error, "queue:DELETE");
@@ -108,13 +169,16 @@ type PatchBody = {
 };
 
 /**
- * PATCH — memindahkan posisi lagu dalam antrean.
+ * PATCH — memindahkan posisi lagu dalam antrean. Hanya pengatur.
  *
  * Klien mengirim tetangga tujuan (sebelum/sesudah), bukan indeks. Dengan
  * begitu dua orang yang menata urutan bersamaan tidak saling menimpa, dan
  * server hanya perlu menulis satu baris.
  */
 export async function PATCH(request: Request, { params }: Params) {
+  const denied = await requireAdmin();
+  if (denied) return denied;
+
   const { roomId } = await params;
   const body = await readJson<PatchBody>(request);
 
@@ -132,6 +196,13 @@ export async function PATCH(request: Request, { params }: Params) {
       body.prevItemId ?? null,
       body.nextItemId ?? null,
     );
+
+    logActivity(roomId, {
+      actor: request.headers.get("x-actor")?.trim() || "anon",
+      isAdmin: true,
+      action: "queue_reorder",
+    });
+
     return NextResponse.json({ ok: true });
   } catch (error) {
     return errorResponse(error, "queue:PATCH");

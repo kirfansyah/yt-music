@@ -4,6 +4,7 @@ import {
   computeInsertOrder,
   renumbered,
 } from "./sort-order";
+import { mayDeleteOwnItem } from "./queue-permissions";
 import type { QueueItem, RoomState, Track } from "./types";
 
 /**
@@ -188,6 +189,7 @@ export async function addToQueue(
   roomId: string,
   track: Track,
   addedBy: string,
+  addedByClientId: string | null = null,
 ): Promise<QueueItem> {
   const admin = getSupabaseAdmin();
 
@@ -202,21 +204,51 @@ export async function addToQueue(
 
   const sortOrder = ((last?.[0]?.sort_order as number) ?? 0) + SORT_STEP;
 
-  const { data: inserted, error: insertError } = await admin
+  const row = {
+    room_id: roomId,
+    video_id: track.videoId,
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    duration_ms: track.durationMs,
+    thumbnail_url: track.thumbnailUrl,
+    added_by: addedBy,
+    sort_order: sortOrder,
+  };
+
+  let { data: inserted, error: insertError } = await admin
     .from("queue_items")
-    .insert({
-      room_id: roomId,
-      video_id: track.videoId,
-      title: track.title,
-      artist: track.artist,
-      album: track.album,
-      duration_ms: track.durationMs,
-      thumbnail_url: track.thumbnailUrl,
-      added_by: addedBy,
-      sort_order: sortOrder,
-    })
+    .insert({ ...row, added_by_client_id: addedByClientId })
     .select()
     .single();
+
+  /*
+   * Mundur dengan mulus bila kolom kepemilikan belum ada.
+   *
+   * Kolom `added_by_client_id` ditambahkan lewat migration. Kalau kode sudah
+   * ter-deploy tetapi SQL-nya belum dijalankan, PostgREST menjawab PGRST204.
+   * Tanpa penanganan ini, MENAMBAH LAGU gagal total — padahal itu satu-satunya
+   * aksi yang boleh dilakukan semua orang, jadi seluruh aplikasi jadi tidak
+   * berguna hanya karena urutan deploy.
+   *
+   * Jadi lagunya tetap masuk, hanya tanpa catatan kepemilikan: konsekuensinya
+   * cuma pemiliknya belum bisa mengeluarkannya sendiri. Begitu migration
+   * dijalankan, perilakunya pulih sendiri tanpa perlu apa-apa lagi.
+   */
+  if (insertError?.code === "PGRST204") {
+    console.warn(
+      "[addToQueue] Kolom added_by_client_id belum ada — jalankan ulang " +
+        "supabase/migrations/0001_init.sql. Lagu tetap diantre, tetapi " +
+        "penambahnya belum bisa mengeluarkannya sendiri.",
+    );
+
+    ({ data: inserted, error: insertError } = await admin
+      .from("queue_items")
+      .insert(row)
+      .select()
+      .single());
+  }
+
   if (insertError) throw insertError;
 
   const item = inserted as QueueItem;
@@ -237,6 +269,29 @@ export async function addToQueue(
   }
 
   return item;
+}
+
+/** Versi yang mengambil datanya dari database lalu memakai aturan di atas. */
+export async function canDeleteOwnItem(
+  roomId: string,
+  itemId: string,
+  requestClientId: string | null,
+): Promise<boolean> {
+  if (!requestClientId) return false;
+
+  const [item, state] = await Promise.all([
+    loadItem(itemId),
+    loadState(roomId),
+  ]);
+
+  if (!item || item.room_id !== roomId) return false;
+
+  return mayDeleteOwnItem({
+    itemClientId: item.added_by_client_id ?? null,
+    requestClientId,
+    playedAt: item.played_at,
+    isCurrent: state.current_item_id === itemId,
+  });
 }
 
 export async function removeFromQueue(

@@ -9,20 +9,25 @@ export type PlaylistWithCount = Playlist & { itemCount: number };
 /**
  * Playlist tersimpan milik room.
  *
- * Dibaca langsung dari Supabase (sejalan dengan useRoomState). Playlist jarang
- * berubah, jadi tidak perlu berlangganan realtime — daftar dimuat ulang setelah
- * setiap perubahan yang dilakukan dari sini.
- *
  * Kesalahan query SELALU disimpan ke state `error`, tidak pernah ditelan.
  * Versi sebelumnya hanya `return` saat gagal, sehingga daftar tetap kosong dan
  * panel menampilkan "Belum ada playlist" — tidak bisa dibedakan dari benar-benar
- * kosong. Itu membuat masalah apa pun di sini tidak meninggalkan jejak sama
- * sekali, dan justru itulah yang menyulitkan saat fitur ini dilaporkan rusak.
+ * kosong, dan masalah apa pun di sini jadi tidak meninggalkan jejak.
  */
 export function usePlaylists(roomId: string) {
   const [playlists, setPlaylists] = useState<PlaylistWithCount[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  /**
+   * Naik satu setiap kali ada kabar perubahan playlist.
+   *
+   * Dibutuhkan karena tampilan isi playlist (PlaylistDetail) memuat datanya
+   * sendiri lewat `loadItems`, bukan dari daftar di hook ini. Tanpa pemicu ini,
+   * memperbaiki daftar playlist saja tidak akan membuat isi playlist yang
+   * SEDANG TERBUKA ikut berubah — bug yang sama, satu lapis lebih dalam.
+   */
+  const [changeToken, setChangeToken] = useState(0);
 
   const refresh = useCallback(async () => {
     const { data: rows, error: queryError } = await getSupabaseBrowser()
@@ -53,6 +58,55 @@ export function usePlaylists(roomId: string) {
     void refresh();
   }, [refresh]);
 
+  /**
+   * Berlangganan perubahan playlist.
+   *
+   * Sebelumnya hook ini TIDAK berlangganan apa pun, dengan alasan "playlist
+   * jarang berubah". Alasan itu salah: yang menentukan bukan seberapa sering
+   * playlist berubah, melainkan SIAPA yang mengubahnya. `refresh()` hanya
+   * dipanggil setelah perubahan yang dilakukan klien ini sendiri, sehingga
+   * perubahan dari PC lain tidak pernah terlihat sampai halaman dimuat ulang.
+   *
+   * Catatan: `playlist_items` tidak punya kolom `room_id` — hanya `playlist_id`
+   * — jadi langganannya tanpa filter room. Untuk satu kantor dengan satu room
+   * ini tidak berdampak; kalau nanti room-nya banyak, setiap perubahan playlist
+   * akan memicu pemuatan ulang di semua room.
+   */
+  useEffect(() => {
+    const supabase = getSupabaseBrowser();
+
+    const onChange = () => {
+      setChangeToken((n) => n + 1);
+      void refresh();
+    };
+
+    const channel = supabase
+      .channel(`playlists-db:${roomId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "playlists",
+          filter: `room_id=eq.${roomId}`,
+        },
+        onChange,
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "playlist_items" },
+        onChange,
+      )
+      .subscribe((status) => {
+        // Setelah koneksi pulih, bisa ada perubahan yang terlewat.
+        if (status === "SUBSCRIBED") onChange();
+      });
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [roomId, refresh]);
+
   /** Isi sebuah playlist. Dipakai oleh tampilan detail di PlaylistPanel. */
   const loadItems = useCallback(
     async (
@@ -65,12 +119,15 @@ export function usePlaylists(roomId: string) {
         .order("sort_order", { ascending: true });
 
       if (queryError) {
-        return { items: [], error: `Gagal memuat isi playlist: ${queryError.message}` };
+        return {
+          items: [],
+          error: `Gagal memuat isi playlist: ${queryError.message}`,
+        };
       }
       return { items: (data ?? []) as PlaylistItem[], error: null };
     },
     [],
   );
 
-  return { playlists, loading, error, refresh, loadItems };
+  return { playlists, loading, error, refresh, loadItems, changeToken };
 }

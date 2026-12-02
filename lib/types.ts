@@ -19,6 +19,8 @@ export type QueueItem = {
   duration_ms: number;
   thumbnail_url: string | null;
   added_by: string;
+  /** clientId penambah lagu — dipakai untuk aturan "hapus lagu sendiri". */
+  added_by_client_id: string | null;
   sort_order: number;
   played_at: string | null;
   unplayable: boolean;
@@ -68,9 +70,51 @@ export type Participant = {
   joinedAt: number;
 };
 
-export type ControlAction =
+/**
+ * Aksi kontrol pemutaran.
+ *
+ * `actor` adalah nama yang dideklarasikan klien, dipakai HANYA untuk riwayat
+ * aksi. Wewenangnya sendiri ditentukan cookie pengatur, bukan field ini.
+ */
+export type ControlAction = { actor?: string } & (
   | { action: "play" }
   | { action: "pause" }
   | { action: "seek"; positionMs: number }
   | { action: "skip"; expectedVersion?: number }
-  | { action: "prev" };
+  | { action: "prev" }
+);
+
+/** Baris tabel activity_log. */
+export type ActivityEntry = {
+  id: number;
+  room_id: string;
+  /** Nama yang dideklarasikan klien — tidak diverifikasi. */
+  actor: string;
+  /** Diverifikasi server dari cookie. Ini yang boleh dipercaya. */
+  is_admin: boolean;
+  action: string;
+  detail: string | null;
+  created_at: string;
+};
+
+/** Satu baris lirik bersinkron waktu. */
+export type LyricLine = {
+  startMs: number;
+  endMs: number;
+  text: string;
+};
+
+/**
+ * Lirik sebuah lagu.
+ *
+ * `lines` berisi baris bertimestamp bila tersedia. Kalau kosong tetapi
+ * `plainText` terisi, berarti lagunya hanya punya lirik tanpa penanda waktu —
+ * ditampilkan utuh tanpa sorotan.
+ */
+export type Lyrics = {
+  videoId: string;
+  lines: LyricLine[];
+  plainText: string | null;
+  /** Atribusi dari penyedia, mis. "Source: LyricFind". Wajib ditampilkan. */
+  source: string | null;
+};

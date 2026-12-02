@@ -6,48 +6,90 @@ import { usePresence } from "@/hooks/usePresence";
 import { useServerClock } from "@/hooks/useServerClock";
 import { useSyncedPlayback } from "@/hooks/useSyncedPlayback";
 import { usePlaylists } from "@/hooks/usePlaylists";
-import { getStoredNickname, storeNickname } from "@/lib/nickname";
+import { useActivity } from "@/hooks/useActivity";
+import {
+  PANEL_WIDTH_DEFAULT,
+  clampPanelWidth,
+  getClientId,
+  getStoredNickname,
+  getStoredPanelWidth,
+  storeNickname,
+  storePanelWidth,
+} from "@/lib/nickname";
+import { mayDeleteOwnItem } from "@/lib/queue-permissions";
 import { getPublicConfigError } from "@/lib/config";
 import { JoinDialog } from "./JoinDialog";
+import { AdminPinDialog } from "./AdminPinDialog";
+import { LyricsOverlay } from "./LyricsOverlay";
 import { SetupNotice } from "./SetupNotice";
 import { SearchResults } from "./SearchResults";
 import { Queue } from "./Queue";
 import { PlaylistPanel } from "./PlaylistPanel";
+import { ActivityPanel } from "./ActivityPanel";
 import { PlayerBar } from "./player/PlayerBar";
-import { PlaylistIcon, QueueIcon, SearchIcon, VolumeIcon } from "./Icons";
-import type { PlaylistItem, Track } from "@/lib/types";
+import {
+  ActivityIcon,
+  PlaylistIcon,
+  QueueIcon,
+  SearchIcon,
+  VolumeIcon,
+} from "./Icons";
+import { useRouter } from "next/navigation";
+import type { PlaylistItem, QueueItem, Track } from "@/lib/types";
 
 const SEARCH_DEBOUNCE_MS = 350;
 
-type Tab = "queue" | "playlists";
+type Tab = "queue" | "playlists" | "activity";
 
-export function RoomApp({
-  roomId,
-  roomName,
-}: {
+type RoomProps = {
   roomId: string;
   roomName: string;
-}) {
+  /**
+   * Dibaca DI SERVER dari cookie HttpOnly (lihat app/room/[roomId]/page.tsx).
+   *
+   * Hanya untuk menampilkan kontrol yang relevan. Penegakannya tetap ada di
+   * setiap route handler — menyembunyikan tombol bukan kontrol akses.
+   */
+  isAdmin: boolean;
+  /** false berarti PIN pengatur belum diset, jadi pembatasan tidak aktif. */
+  adminEnabled: boolean;
+};
+
+export function RoomApp(props: RoomProps) {
   // Dipisah ke komponen lain, bukan dicek di dalam RoomInner, supaya hook-hook
   // yang memanggil Supabase tidak pernah dijalankan tanpa konfigurasi.
   const configError = getPublicConfigError();
   if (configError) return <SetupNotice message={configError} />;
 
-  return <RoomInner roomId={roomId} roomName={roomName} />;
+  return <RoomInner {...props} />;
 }
 
-function RoomInner({
-  roomId,
-  roomName,
-}: {
-  roomId: string;
-  roomName: string;
-}) {
+function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
+  const router = useRouter();
   /* --- identitas --- */
   const [nickname, setNickname] = useState<string | null>(null);
   const [joined, setJoined] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [pinDialogOpen, setPinDialogOpen] = useState(false);
+  const [lyricsOpen, setLyricsOpen] = useState(false);
+
+  /**
+   * Lebar panel kanan, bisa digeser dan tersimpan LOKAL per PC.
+   *
+   * Dibaca di effect, bukan sebagai nilai awal useState, karena localStorage
+   * tidak ada di server dan membacanya saat render akan menimbulkan hydration
+   * mismatch.
+   */
+  const [panelWidth, setPanelWidth] = useState(PANEL_WIDTH_DEFAULT);
   const [tab, setTab] = useState<Tab>("queue");
+
+  /**
+   * Identitas tab ini, dipakai server untuk menentukan kepemilikan lagu.
+   *
+   * Dibaca di effect, bukan saat render, karena localStorage tidak ada di
+   * server dan membacanya saat render akan menimbulkan hydration mismatch.
+   */
+  const [clientId, setClientId] = useState<string | null>(null);
 
   /**
    * Memisahkan identitas dari izin audio.
@@ -61,6 +103,9 @@ function RoomInner({
    * memblokir antrean dan pencarian.
    */
   useEffect(() => {
+    setClientId(getClientId());
+    setPanelWidth(getStoredPanelWidth());
+
     const stored = getStoredNickname();
     if (stored) {
       setNickname(stored);
@@ -154,8 +199,16 @@ function RoomInner({
     error: playlistsError,
     refresh: refreshPlaylists,
     loadItems,
+    changeToken: playlistChangeToken,
   } = usePlaylists(roomId);
   const [playlistBusy, setPlaylistBusy] = useState(false);
+
+  /* --- riwayat aksi --- */
+  const {
+    entries: activityEntries,
+    loading: activityLoading,
+    error: activityError,
+  } = useActivity(roomId);
 
   /* --- status aksi --- */
   const [pendingVideoIds, setPendingVideoIds] = useState<Set<string>>(
@@ -163,6 +216,24 @@ function RoomInner({
   );
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  /**
+   * Header identitas tab untuk permintaan tulis.
+   *
+   * Dikirim sebagai header, bukan query string, supaya tidak tercatat di log
+   * akses server.
+   */
+  const clientHeaders = useCallback(
+    (extra: Record<string, string> = {}) => {
+      const headers = { ...extra };
+      if (clientId) headers["X-Client-Id"] = clientId;
+      // Dipakai HANYA untuk label di riwayat aksi. Wewenangnya tetap
+      // ditentukan cookie pengatur, bukan header ini.
+      if (nickname) headers["X-Actor"] = nickname;
+      return headers;
+    },
+    [clientId, nickname],
+  );
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -200,7 +271,7 @@ function RoomInner({
       try {
         const res = await fetch(`/api/room/${roomId}/queue`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: clientHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ track, nickname }),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -215,7 +286,7 @@ function RoomInner({
         });
       }
     },
-    [roomId, nickname, showToast],
+    [roomId, nickname, showToast, clientHeaders],
   );
 
   const control = useCallback(
@@ -224,18 +295,20 @@ function RoomInner({
         const res = await fetch(`/api/room/${roomId}/control`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
+          body: JSON.stringify({ ...body, actor: nickname }),
         });
         // 409 berarti ada yang menekan tombol pada saat yang sama. State baru
         // akan datang lewat realtime, jadi tidak perlu dikeluhkan ke pengguna.
-        if (!res.ok && res.status !== 409) {
+        if (res.status === 403) {
+          showToast("Hanya pengatur yang bisa mengubah pemutaran");
+        } else if (!res.ok && res.status !== 409) {
           showToast("Perintah tidak berhasil dijalankan");
         }
       } catch {
         showToast("Koneksi ke server terputus");
       }
     },
-    [roomId, showToast],
+    [roomId, showToast, nickname],
   );
 
   const removeItem = useCallback(
@@ -243,14 +316,39 @@ function RoomInner({
       try {
         const res = await fetch(
           `/api/room/${roomId}/queue?itemId=${encodeURIComponent(itemId)}`,
-          { method: "DELETE" },
+          { method: "DELETE", headers: clientHeaders() },
         );
+        if (res.status === 403) {
+          showToast(
+            "Hanya lagu yang kamu tambahkan sendiri, sebelum diputar, yang bisa dikeluarkan",
+          );
+          return;
+        }
         if (!res.ok) throw new Error();
       } catch {
         showToast("Gagal mengeluarkan lagu dari antrean");
       }
     },
-    [roomId, showToast],
+    [roomId, showToast, clientHeaders],
+  );
+
+  /**
+   * Boleh tidak lagu ini dikeluarkan dari sini.
+   *
+   * Memakai fungsi yang SAMA dengan yang dipakai server (lib/queue-permissions.ts),
+   * jadi tombol yang tampil tidak pernah berbeda dari yang sebenarnya diizinkan.
+   */
+  const canRemoveItem = useCallback(
+    (item: QueueItem) => {
+      if (isAdmin) return true;
+      return mayDeleteOwnItem({
+        itemClientId: item.added_by_client_id,
+        requestClientId: clientId,
+        playedAt: item.played_at,
+        isCurrent: state?.current_item_id === item.id,
+      });
+    },
+    [isAdmin, clientId, state?.current_item_id],
   );
 
   /**
@@ -270,15 +368,19 @@ function RoomInner({
       try {
         const res = await fetch(`/api/room/${roomId}/queue`, {
           method: "PATCH",
-          headers: { "Content-Type": "application/json" },
+          headers: clientHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ itemId, prevItemId, nextItemId }),
         });
+        if (res.status === 403) {
+          showToast("Hanya pengatur yang bisa menata urutan antrean");
+          return;
+        }
         if (!res.ok) throw new Error();
       } catch {
         showToast("Gagal mengubah urutan antrean");
       }
     },
-    [roomId, reorderOptimistic, showToast],
+    [roomId, reorderOptimistic, showToast, clientHeaders],
   );
 
   /* ------------------------------------------------------------------ */
@@ -334,7 +436,7 @@ function RoomInner({
         const res = await fetch(`/api/playlists/${playlistId}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ op: "addTrack", track }),
+          body: JSON.stringify({ op: "addTrack", track, roomId, nickname }),
         });
         if (!res.ok) throw new Error();
         await refreshPlaylists();
@@ -343,7 +445,7 @@ function RoomInner({
         showToast("Gagal menyimpan lagu ke playlist");
       }
     },
-    [refreshPlaylists, showToast],
+    [refreshPlaylists, showToast, roomId, nickname],
   );
 
   const removeTrackFromPlaylist = useCallback(
@@ -357,7 +459,7 @@ function RoomInner({
         const res = await fetch(`/api/playlists/${playlistId}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ op: "removeTrack", itemId }),
+          body: JSON.stringify({ op: "removeTrack", itemId, roomId, nickname }),
         });
         if (!res.ok) throw new Error();
         await refreshPlaylists();
@@ -365,7 +467,7 @@ function RoomInner({
         showToast("Gagal mengeluarkan lagu dari playlist");
       }
     },
-    [playlists, refreshPlaylists, showToast],
+    [playlists, refreshPlaylists, showToast, roomId, nickname],
   );
 
   const enqueuePlaylist = useCallback(
@@ -374,7 +476,7 @@ function RoomInner({
       try {
         const res = await fetch(`/api/playlists/${playlistId}`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: clientHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ op: "enqueue", roomId, nickname }),
         });
         if (!res.ok) throw new Error();
@@ -386,7 +488,7 @@ function RoomInner({
         setPlaylistBusy(false);
       }
     },
-    [roomId, nickname, showToast],
+    [roomId, nickname, showToast, clientHeaders],
   );
 
   const deletePlaylist = useCallback(
@@ -422,6 +524,55 @@ function RoomInner({
     [addToQueue],
   );
 
+  /**
+   * Penarikan pembatas panel.
+   *
+   * Memakai POINTER events dengan setPointerCapture, bukan mouse events. Itu
+   * penting di sini: halaman ini memuat iframe YouTube, dan dengan mouse events
+   * penarikan akan terputus begitu kursor melintasinya karena event-nya
+   * tertelan iframe.
+   */
+  const startResize = useCallback((event: React.PointerEvent) => {
+    event.preventDefault();
+    const handle = event.currentTarget as HTMLElement;
+    handle.setPointerCapture(event.pointerId);
+
+    const move = (e: PointerEvent) => {
+      // Panel menempel di kanan, jadi lebarnya = jarak kursor ke tepi kanan.
+      setPanelWidth(clampPanelWidth(window.innerWidth - e.clientX));
+    };
+
+    const finish = (e: PointerEvent) => {
+      handle.releasePointerCapture(e.pointerId);
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", finish);
+      handle.removeEventListener("pointercancel", finish);
+      setPanelWidth((width) => {
+        storePanelWidth(width);
+        return width;
+      });
+    };
+
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", finish);
+    handle.addEventListener("pointercancel", finish);
+  }, []);
+
+  const resetPanelWidth = useCallback(() => {
+    setPanelWidth(PANEL_WIDTH_DEFAULT);
+    storePanelWidth(PANEL_WIDTH_DEFAULT);
+  }, []);
+
+  const leaveAdmin = useCallback(async () => {
+    try {
+      await fetch("/api/admin/session", { method: "DELETE" });
+      showToast("Keluar dari mode pengatur");
+      router.refresh();
+    } catch {
+      showToast("Gagal keluar dari mode pengatur");
+    }
+  }, [router, showToast]);
+
   /* ------------------------------------------------------------------ */
   /* Render                                                              */
   /* ------------------------------------------------------------------ */
@@ -446,6 +597,24 @@ function RoomInner({
           // Bisa ditutup hanya kalau sudah bergabung, yaitu saat dialog ini
           // dipakai untuk mengganti nama.
           onCancel={joined ? () => setDialogOpen(false) : undefined}
+        />
+      )}
+
+      {pinDialogOpen && (
+        <AdminPinDialog
+          roomId={roomId}
+          nickname={nickname}
+          onClose={() => setPinDialogOpen(false)}
+        />
+      )}
+
+      {/* Lirik memakai positionMs yang sama dengan pemutaran, sehingga baris
+          yang menyala sama di semua PC. */}
+      {lyricsOpen && currentItem && (
+        <LyricsOverlay
+          item={currentItem}
+          positionMs={playback.positionMs}
+          onClose={() => setLyricsOpen(false)}
         />
       )}
 
@@ -482,6 +651,27 @@ function RoomInner({
           {nickname && <span className="block font-medium">{nickname}</span>}
           <span className="block">{participants.length} online</span>
         </button>
+
+        {/* Jalan masuk mode pengatur. Disembunyikan bila pembatasan tidak
+            aktif, karena saat itu semua orang sudah punya wewenang penuh. */}
+        {adminEnabled && (
+          <button
+            type="button"
+            onClick={() => (isAdmin ? void leaveAdmin() : setPinDialogOpen(true))}
+            title={
+              isAdmin
+                ? "Keluar dari mode pengatur"
+                : "Masuk sebagai pengatur (perlu PIN)"
+            }
+            className={`flex-none rounded-full px-3 py-1.5 text-xs font-medium transition ${
+              isAdmin
+                ? "bg-[var(--color-accent)] text-white hover:brightness-110"
+                : "bg-[var(--color-surface-2)] text-[var(--color-muted)] hover:text-[var(--color-text)]"
+            }`}
+          >
+            {isAdmin ? "Pengatur" : "Pengatur?"}
+          </button>
+        )}
       </header>
 
       {/* Isi */}
@@ -491,6 +681,26 @@ function RoomInner({
           {clockWarning && (
             <p className="mb-3 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-2 text-xs text-[var(--color-muted)]">
               {clockWarning}
+            </p>
+          )}
+
+          {!adminEnabled && (
+            <p className="mb-3 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-2 text-xs leading-relaxed text-[var(--color-muted)]">
+              Pembatasan wewenang sedang <strong>tidak aktif</strong> karena PIN
+              pengatur belum diset — semua orang bisa memutar, menjeda, dan
+              menghapus lagu. Untuk mengaktifkannya, isi kolom{" "}
+              <code className="rounded bg-[var(--color-surface-2)] px-1 py-0.5">
+                value
+              </code>{" "}
+              pada baris{" "}
+              <code className="rounded bg-[var(--color-surface-2)] px-1 py-0.5">
+                admin_pin
+              </code>{" "}
+              di tabel{" "}
+              <code className="rounded bg-[var(--color-surface-2)] px-1 py-0.5">
+                app_settings
+              </code>{" "}
+              lewat dashboard Supabase.
             </p>
           )}
 
@@ -507,6 +717,7 @@ function RoomInner({
             query={submittedQuery || query}
             pendingVideoIds={pendingVideoIds}
             playlists={playlists}
+            isAdmin={isAdmin}
             onAdd={addToQueue}
             onAddToPlaylist={addTrackToPlaylist}
             onCreatePlaylist={createPlaylist}
@@ -514,7 +725,21 @@ function RoomInner({
         </main>
 
         {/* Kanan: antrean & playlist */}
-        <aside className="hidden w-[22rem] flex-none flex-col border-l border-[var(--color-line)] md:flex">
+        {/* Pegangan geser. Hanya pada md ke atas, karena di bawah itu
+            panelnya memang disembunyikan. */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Geser untuk mengubah lebar panel"
+          onPointerDown={startResize}
+          onDoubleClick={resetPanelWidth}
+          title="Geser untuk mengubah lebar · klik ganda untuk mengembalikan"
+          className="panel-resizer hidden w-1.5 flex-none bg-transparent transition-colors hover:bg-[var(--color-accent)]/40 md:block"
+        />
+
+        <aside
+          style={{ width: panelWidth }}
+          className="hidden flex-none flex-col border-l border-[var(--color-line)] md:flex">
           <div className="flex flex-none gap-1 border-b border-[var(--color-line)] px-3 py-2">
             <TabButton
               active={tab === "queue"}
@@ -527,6 +752,12 @@ function RoomInner({
               onClick={() => setTab("playlists")}
               icon={<PlaylistIcon className="h-4 w-4" />}
               label="Playlist"
+            />
+            <TabButton
+              active={tab === "activity"}
+              onClick={() => setTab("activity")}
+              icon={<ActivityIcon className="h-4 w-4" />}
+              label="Aktivitas"
             />
           </div>
 
@@ -545,22 +776,32 @@ function RoomInner({
                   currentItem={currentItem}
                   upNext={upNext}
                   history={history}
+                  isAdmin={isAdmin}
+                  canRemove={canRemoveItem}
                   onRemove={removeItem}
                   onReorder={reorderQueue}
                 />
               )
+            ) : tab === "activity" ? (
+              <ActivityPanel
+                entries={activityEntries}
+                loading={activityLoading}
+                error={activityError}
+              />
             ) : (
               <PlaylistPanel
                 playlists={playlists}
                 loading={playlistsLoading}
                 error={playlistsError}
                 busy={playlistBusy}
+                isAdmin={isAdmin}
                 onCreate={createPlaylistOnly}
                 onEnqueue={enqueuePlaylist}
                 onDelete={deletePlaylist}
                 onLoadItems={loadItems}
                 onRemoveItem={removeTrackFromPlaylist}
                 onEnqueueTrack={enqueuePlaylistTrack}
+                changeToken={playlistChangeToken}
               />
             )}
           </div>
@@ -595,7 +836,9 @@ function RoomInner({
         muted={playback.muted}
         isConductor={isConductor}
         listenerCount={participants.length}
+        isAdmin={isAdmin}
         playlists={playlists}
+        onOpenLyrics={() => setLyricsOpen(true)}
         onTogglePlay={() =>
           void control({ action: isPlaying ? "pause" : "play" })
         }

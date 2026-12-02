@@ -16,6 +16,11 @@ type Props = {
   loading: boolean;
   error: string | null;
   busy: boolean;
+  /**
+   * Mengelola isi playlist hanya untuk pengatur.
+   * "Antre semua" TETAP terbuka: hasilnya menambah lagu ke antrean.
+   */
+  isAdmin: boolean;
   onCreate: (name: string) => void;
   onEnqueue: (playlistId: string) => void;
   onDelete: (playlistId: string) => void;
@@ -27,6 +32,14 @@ type Props = {
   onRemoveItem: (itemId: string) => Promise<void>;
   /** Menambahkan satu lagu dari playlist ke antrean room. */
   onEnqueueTrack: (item: PlaylistItem) => Promise<void>;
+  /**
+   * Naik setiap kali ada kabar perubahan playlist dari realtime.
+   *
+   * Tampilan isi playlist memuat datanya sendiri lewat `onLoadItems`, bukan
+   * dari daftar playlist. Jadi tanpa pemicu ini, isi playlist yang SEDANG
+   * TERBUKA tidak akan ikut berubah saat orang lain menambah lagu ke dalamnya.
+   */
+  changeToken: number;
 };
 
 export function PlaylistPanel(props: Props) {
@@ -49,6 +62,8 @@ export function PlaylistPanel(props: Props) {
         onRemoveItem={props.onRemoveItem}
         onEnqueueTrack={props.onEnqueueTrack}
         onEnqueueAll={() => props.onEnqueue(openPlaylist.id)}
+        isAdmin={props.isAdmin}
+        changeToken={props.changeToken}
       />
     );
   }
@@ -65,6 +80,7 @@ function PlaylistList({
   loading,
   error,
   busy,
+  isAdmin,
   onCreate,
   onEnqueue,
   onDelete,
@@ -75,6 +91,7 @@ function PlaylistList({
 
   return (
     <div className="space-y-5">
+      {isAdmin && (
       <form
         className="flex gap-2"
         onSubmit={(event) => {
@@ -100,6 +117,7 @@ function PlaylistList({
           Buat
         </button>
       </form>
+      )}
 
       {error && (
         <p className="rounded-lg border border-[var(--color-accent)]/40 bg-[var(--color-surface)] px-3 py-2 text-xs leading-relaxed text-[var(--color-accent)]">
@@ -113,9 +131,9 @@ function PlaylistList({
         <div className="px-1 py-6 text-center">
           <p className="mb-1 text-sm font-medium">Belum ada playlist</p>
           <p className="text-xs leading-relaxed text-[var(--color-muted)]">
-            Buat playlist di atas, lalu simpan lagu ke dalamnya lewat ikon
-            playlist di hasil pencarian. Playlist bisa dibuka siapa pun di room
-            ini.
+            {isAdmin
+              ? "Buat playlist di atas, lalu simpan lagu ke dalamnya lewat ikon playlist di hasil pencarian."
+              : "Pengatur belum membuat playlist. Kalau sudah ada, kamu bisa memasukkan seisinya ke antrean dari sini."}
           </p>
         </div>
       ) : (
@@ -158,6 +176,7 @@ function PlaylistList({
                 Antre semua
               </button>
 
+              {isAdmin && (
               <button
                 type="button"
                 title="Hapus playlist"
@@ -166,6 +185,7 @@ function PlaylistList({
               >
                 <TrashIcon className="h-3.5 w-3.5" />
               </button>
+              )}
             </li>
           ))}
         </ul>
@@ -186,9 +206,13 @@ function PlaylistDetail({
   onRemoveItem,
   onEnqueueTrack,
   onEnqueueAll,
+  isAdmin,
+  changeToken,
 }: {
   playlist: PlaylistWithCount;
   busy: boolean;
+  isAdmin: boolean;
+  changeToken: number;
   onBack: () => void;
   onLoadItems: Props["onLoadItems"];
   onRemoveItem: Props["onRemoveItem"];
@@ -204,9 +228,11 @@ function PlaylistDetail({
     setError(result.error);
   }, [onLoadItems, playlist.id]);
 
+  // `changeToken` ikut jadi dependensi supaya isi yang sedang terbuka dimuat
+  // ulang ketika orang lain mengubah playlist ini.
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, changeToken]);
 
   const remove = useCallback(
     async (itemId: string) => {
@@ -261,8 +287,9 @@ function PlaylistDetail({
         <div className="px-2 py-8 text-center">
           <p className="mb-1 text-sm font-medium">Playlist ini masih kosong</p>
           <p className="text-xs leading-relaxed text-[var(--color-muted)]">
-            Cari lagu, lalu tekan ikon playlist di baris hasil pencarian untuk
-            menyimpannya ke sini.
+            {isAdmin
+              ? "Cari lagu, lalu tekan ikon playlist di baris hasil pencarian untuk menyimpannya ke sini."
+              : "Hanya pengatur yang bisa mengisi playlist."}
           </p>
         </div>
       ) : (
@@ -307,6 +334,7 @@ function PlaylistDetail({
                 <AddIcon className="h-3.5 w-3.5" />
               </button>
 
+              {isAdmin && (
               <button
                 type="button"
                 title="Keluarkan dari playlist"
@@ -315,6 +343,7 @@ function PlaylistDetail({
               >
                 <TrashIcon className="h-3.5 w-3.5" />
               </button>
+              )}
             </li>
           ))}
         </ul>

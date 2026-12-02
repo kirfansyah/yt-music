@@ -58,6 +58,24 @@ create index if not exists queue_items_history_idx
   on queue_items (room_id, played_at desc);
 
 -- ---------------------------------------------------------------------
+-- Kepemilikan lagu, untuk aturan "boleh menghapus lagu sendiri".
+--
+-- Memakai clientId (UUID acak di localStorage, yang juga dipakai memilih
+-- conductor), BUKAN added_by. Nickname bisa diaku siapa saja — cukup mengetik
+-- nama orang lain saat masuk — sehingga kepemilikan berbasis nama tidak bisa
+-- ditegakkan. clientId tidak bisa ditebak.
+--
+-- Lagu yang sudah ada sebelum kolom ini bernilai null, jadi hanya pengatur yang
+-- bisa menghapusnya. Itu konsekuensi yang wajar dan aman.
+-- ---------------------------------------------------------------------
+alter table queue_items
+  add column if not exists added_by_client_id text;
+
+create index if not exists queue_items_owner_idx
+  on queue_items (room_id, added_by_client_id)
+  where played_at is null;
+
+-- ---------------------------------------------------------------------
 -- State pemutaran per room (satu baris per room)
 --
 -- version dinaikkan pada SETIAP perubahan. Dipakai untuk optimistic
@@ -102,6 +120,77 @@ create index if not exists playlist_items_order_idx
   on playlist_items (playlist_id, sort_order);
 
 -- ---------------------------------------------------------------------
+-- Riwayat aksi
+--
+-- Mencatat siapa melakukan apa, supaya perubahan pada pemutaran bersama tidak
+-- terasa datang entah dari mana.
+--
+-- Tentang dua kolom pelaku, dan bedanya penting:
+--   actor     -> nama yang DIDEKLARASIKAN KLIEN. Sama seperti queue_items.added_by,
+--                nilainya tidak diverifikasi: siapa pun bisa mengetik nama lain.
+--   is_admin  -> DIVERIFIKASI SERVER dari cookie ber-HMAC, jadi bisa dipercaya.
+--
+-- Jadi lencana "pengatur" di UI boleh dipercaya, sedangkan namanya tidak.
+-- Ini cukup untuk jukebox kantor, tapi bukan jejak audit yang tahan sengketa.
+--
+-- PIN tidak pernah dicatat di sini, dalam bentuk apa pun.
+--
+-- Pertumbuhan: sekitar 200 baris/hari untuk 30 PC, di bawah 10 MB/tahun.
+-- Pembacaan dibatasi 50 baris terbaru oleh klien.
+-- ---------------------------------------------------------------------
+create table if not exists activity_log (
+  id         bigint generated always as identity primary key,
+  room_id    text not null references rooms(id) on delete cascade,
+  actor      text not null default 'anon',
+  is_admin   boolean not null default false,
+  action     text not null,
+  detail     text,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists activity_log_room_idx
+  on activity_log (room_id, created_at desc);
+
+-- ---------------------------------------------------------------------
+-- Pengaturan aplikasi
+--
+-- Menyimpan PIN pengatur, supaya bisa diganti dari dashboard Supabase tanpa
+-- mengubah environment variable dan tanpa redeploy.
+--
+-- PENTING, DAN INI SYARAT BUKAN PREFERENSI:
+--
+-- Tabel ini TIDAK BOLEH bisa dibaca role `anon`. Browser membaca Supabase
+-- secara langsung memakai anon key (lihat lib/supabase/client.ts dan hook-hook
+-- di hooks/), jadi tabel apa pun yang anon punya hak atasnya praktis bersifat
+-- publik — cukup satu panggilan curl dengan anon key untuk membacanya. Kalau
+-- PIN ada di sana, siapa pun bisa menyalinnya lalu masuk sebagai pengatur, dan
+-- seluruh pembatasan hilang tanpa jejak.
+--
+-- Karena itu: RLS aktif, TANPA policy untuk anon, dan grant HANYA untuk
+-- service_role. Dua lapis, supaya satu kelalaian tidak langsung membocorkan.
+--
+-- Tabel ini juga SENGAJA tidak dimasukkan ke publication realtime: tidak ada
+-- alasan menyiarkan isinya, dan tidak menambahkannya menutup satu jalan
+-- kebocoran sejak awal.
+--
+-- PIN disimpan apa adanya (raw), sesuai permintaan. Konsekuensinya: siapa pun
+-- yang bisa membuka dashboard Supabase atau memegang service role key bisa
+-- membacanya.
+-- ---------------------------------------------------------------------
+create table if not exists app_settings (
+  key        text primary key,
+  value      text,
+  updated_at timestamptz not null default now()
+);
+
+-- Barisnya disiapkan kosong supaya terlihat di dashboard dan tinggal diisi.
+-- TIDAK diberi nilai bawaan: PIN bawaan yang bisa ditebak lebih buruk daripada
+-- tidak ada PIN sama sekali.
+insert into app_settings (key, value)
+values ('admin_pin', null)
+on conflict (key) do nothing;
+
+-- ---------------------------------------------------------------------
 -- Hak akses tabel (GRANT)
 --
 -- WAJIB sejak perubahan Supabase 30 Oktober 2026: tabel di schema public
@@ -125,12 +214,23 @@ create index if not exists playlist_items_order_idx
 grant usage on schema public to anon, service_role;
 
 grant select, insert, update, delete on
-  rooms, room_state, queue_items, playlists, playlist_items
+  rooms, room_state, queue_items, playlists, playlist_items, activity_log
   to service_role;
 
 grant select on
-  rooms, room_state, queue_items, playlists, playlist_items
+  rooms, room_state, queue_items, playlists, playlist_items, activity_log
   to anon;
+
+-- activity_log memakai identity column, jadi sequence-nya perlu diberi akses
+-- terpisah agar service_role bisa menyisipkan baris.
+grant usage, select on all sequences in schema public to service_role;
+
+-- app_settings memuat PIN pengatur, jadi HANYA service_role.
+-- Perhatikan tabel ini TIDAK ada di daftar `grant select ... to anon` di atas,
+-- dan itu memang disengaja. scripts/check-migration.sh menegaskannya dengan
+-- asersi khusus, karena pemeriksaan hak akses yang mengelompokkan per role
+-- tidak akan menangkap tabel baru yang salah grant.
+grant select, insert, update, delete on app_settings to service_role;
 
 -- ---------------------------------------------------------------------
 -- Row Level Security
@@ -150,18 +250,22 @@ alter table queue_items    enable row level security;
 alter table room_state     enable row level security;
 alter table playlists      enable row level security;
 alter table playlist_items enable row level security;
+alter table activity_log   enable row level security;
+alter table app_settings   enable row level security;
 
 drop policy if exists "anon read rooms"          on rooms;
 drop policy if exists "anon read queue_items"    on queue_items;
 drop policy if exists "anon read room_state"     on room_state;
 drop policy if exists "anon read playlists"      on playlists;
 drop policy if exists "anon read playlist_items" on playlist_items;
+drop policy if exists "anon read activity_log"   on activity_log;
 
 create policy "anon read rooms"          on rooms          for select using (true);
 create policy "anon read queue_items"    on queue_items    for select using (true);
 create policy "anon read room_state"     on room_state     for select using (true);
 create policy "anon read playlists"      on playlists      for select using (true);
 create policy "anon read playlist_items" on playlist_items for select using (true);
+create policy "anon read activity_log"   on activity_log   for select using (true);
 
 -- ---------------------------------------------------------------------
 -- Realtime: browser menerima perubahan lewat WebSocket langsung dari
@@ -183,12 +287,45 @@ exception
   when duplicate_object then null;
 end $$;
 
+-- Playlist juga perlu disiarkan.
+--
+-- Sebelumnya hanya room_state dan queue_items yang masuk publication, sehingga
+-- perubahan playlist dari PC lain tidak pernah sampai ke klien — dan itu, bukan
+-- hanya kurangnya langganan di sisi klien, adalah separuh penyebab playlist
+-- terasa "tidak realtime".
+do $$
+begin
+  alter publication supabase_realtime add table playlists;
+exception
+  when duplicate_object then null;
+end $$;
+
+do $$
+begin
+  alter publication supabase_realtime add table playlist_items;
+exception
+  when duplicate_object then null;
+end $$;
+
+do $$
+begin
+  alter publication supabase_realtime add table activity_log;
+exception
+  when duplicate_object then null;
+end $$;
+
 -- REPLICA IDENTITY FULL diperlukan agar payload DELETE pada queue_items
 -- menyertakan room_id, supaya filter realtime per-room tetap bekerja.
 --
 -- Perhatikan: sintaksnya TANPA kata "set" (ALTER TABLE ... REPLICA IDENTITY),
 -- berbeda dari sebagian besar sub-perintah ALTER TABLE lain.
 alter table queue_items replica identity full;
+
+-- Alasan yang sama untuk playlist: tanpa ini, payload DELETE hanya memuat
+-- primary key, sehingga klien tidak bisa mengetahui playlist mana yang
+-- terpengaruh.
+alter table playlists      replica identity full;
+alter table playlist_items replica identity full;
 
 -- ---------------------------------------------------------------------
 -- Seed room default

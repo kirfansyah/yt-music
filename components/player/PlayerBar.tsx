@@ -2,6 +2,7 @@
 
 import { formatDuration } from "@/lib/format";
 import {
+  LyricsIcon,
   MutedIcon,
   NextIcon,
   PauseIcon,
@@ -22,7 +23,11 @@ type Props = {
   muted: boolean;
   isConductor: boolean;
   listenerCount: number;
+  /** Hanya pengatur yang boleh mengubah pemutaran untuk seluruh room. */
+  isAdmin: boolean;
   playlists: PlaylistWithCount[];
+  /** Membuka lirik layar penuh. Terbuka untuk semua, bukan aksi istimewa. */
+  onOpenLyrics: () => void;
   onTogglePlay: () => void;
   onNext: () => void;
   onPrev: () => void;
@@ -54,7 +59,9 @@ export function PlayerBar({
   muted,
   isConductor,
   listenerCount,
+  isAdmin,
   playlists,
+  onOpenLyrics,
   onTogglePlay,
   onNext,
   onPrev,
@@ -81,7 +88,7 @@ export function PlayerBar({
           min={0}
           max={Math.max(1, durationMs)}
           value={Math.min(positionMs, durationMs)}
-          disabled={!currentItem}
+          disabled={!currentItem || !isAdmin}
           aria-label="Posisi lagu"
           onChange={(event) => onSeek(Number(event.target.value))}
           className="absolute inset-0 h-full w-full opacity-0 disabled:cursor-default"
@@ -126,7 +133,22 @@ export function PlayerBar({
             ("lagu ini bagus, simpan") yang sebelumnya tidak mungkin dilakukan
             karena tombol playlist hanya ada di hasil pencarian.
           */}
+          {/*
+            Tombol lirik. Tersedia untuk SEMUA ORANG — melihat lirik tidak
+            mengubah apa pun untuk orang lain.
+          */}
           {currentItem && (
+            <button
+              type="button"
+              onClick={onOpenLyrics}
+              title="Lihat lirik"
+              className="hidden flex-none rounded-full p-2 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] sm:block"
+            >
+              <LyricsIcon className="h-4 w-4" />
+            </button>
+          )}
+
+          {isAdmin && currentItem && (
             <AddToPlaylistButton
               track={toTrack(currentItem)}
               playlists={playlists}
@@ -137,8 +159,21 @@ export function PlayerBar({
           )}
         </div>
 
-        {/* Kontrol — berlaku untuk seluruh room */}
-        <div className="flex flex-none items-center gap-2">
+        {/*
+          Kontrol — berlaku untuk seluruh room, jadi hanya pengatur.
+          Non-pengatur tetap melihat lagu dan posisinya; yang hilang hanya
+          kemampuan mengubahnya.
+        */}
+        {!isAdmin && (
+          <div className="flex-none text-center text-xs leading-tight text-[var(--color-muted)]">
+            <p>{formatDuration(positionMs)} / {formatDuration(durationMs)}</p>
+            <p className="text-[10px]">kontrol dipegang pengatur</p>
+          </div>
+        )}
+
+        <div
+          className={`flex flex-none items-center gap-2 ${isAdmin ? "" : "hidden"}`}
+        >
           <button
             type="button"
             title="Sebelumnya"

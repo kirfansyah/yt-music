@@ -114,6 +114,16 @@ Bagikan URL hasil deploy ke 30 PC. Selesai.
   untuk menyimpan lagu yang sedang diputar), lalu pilih playlist tujuannya.
   Klik sebuah playlist untuk membuka isinya — di sana lagu bisa dikeluarkan atau
   diantre satu per satu. **Antre semua** memuat seisi playlist.
+- **Lirik**: tekan ikon lirik di player bar. Terbuka layar penuh, dan baris yang
+  sedang dinyanyikan disorot. Karena posisi pemutaran sudah disinkronkan ke
+  clock server, **baris yang sama menyala di semua PC pada saat yang sama** —
+  jadi bisa ditonton bareng di satu monitor. Gulir sendiri untuk membaca ke
+  depan; gulir otomatis berhenti sebentar lalu menyusul kembali.
+- **Aktivitas**: tab ketiga di panel kanan. Mencatat siapa menambahkan lagu apa
+  dan siapa mengubah pemutaran, muncul realtime tanpa refresh.
+- **Lebar panel**: tarik pembatas antara pencarian dan panel kanan. Klik ganda
+  untuk mengembalikan. Tersimpan **lokal per PC**, tidak mengubah tampilan
+  orang lain.
 
 ### Kalau audio tidak terdengar saat halaman dibuka
 
@@ -123,6 +133,131 @@ sinkron, dan muncul bilah merah *"Audio dibisukan browser — klik untuk
 mendengarkan"*. Sekali klik, audio langsung terdengar pada detik yang tepat.
 
 Bilah itu tidak muncul di PC yang pemakainya memang sengaja membisukan.
+
+---
+
+## Wewenang (pengatur vs peserta)
+
+Secara bawaan **pembatasan tidak aktif** dan semua orang punya wewenang penuh.
+
+Untuk mengaktifkannya, isi PIN **di database** — tanpa mengubah env dan tanpa
+redeploy:
+
+> Dashboard Supabase → **Table Editor** → tabel `app_settings` → baris
+> `admin_pin` → isi kolom `value`.
+
+Berlaku paling lama 30 detik (ada cache memori pendek supaya setiap pemuatan
+halaman tidak perlu membaca database).
+
+Lalu di aplikasi: klik tombol **Pengatur?** di kanan atas, masukkan PIN. Status
+tersimpan 30 hari sebagai cookie `HttpOnly`.
+
+`ADMIN_PIN` di environment masih didukung sebagai **cadangan**, dipakai hanya
+bila baris di database kosong. Nilai di database selalu menang.
+
+### Tiga hal yang perlu diketahui tentang PIN
+
+**PIN tersimpan apa adanya (raw).** Siapa pun yang bisa membuka dashboard
+Supabase, atau memegang `SUPABASE_SERVICE_ROLE_KEY`, bisa membacanya. Itu
+memang disengaja.
+
+**Tabel `app_settings` tidak bisa dibaca `anon`.** Ini syarat, bukan pilihan:
+browser membaca Supabase secara **langsung** dengan anon key, jadi tabel apa pun
+yang `anon` punya hak atasnya praktis bersifat publik. Kalau PIN ada di sana,
+siapa pun bisa menyalinnya dari DevTools lalu masuk sebagai pengatur.
+`npm run db:check` menegaskan ini dengan asersi khusus — pemeriksaan hak akses
+yang mengelompokkan per role **tidak** akan menangkap tabel baru yang salah
+grant.
+
+**Mengganti PIN mengeluarkan semua pengatur.** Cookie sesi ditandatangani
+dengan PIN sebagai kunci, jadi begitu PIN diganti semua sesi lama tidak sah
+lagi (dalam ≤30 detik). Kalau PIN bocor, cukup ganti nilainya.
+
+### Kenapa PIN, bukan nama
+
+Yang di-HMAC adalah **cookie sesinya**, bukan PIN-nya — dua hal berbeda.
+Tanda tangan di cookie itulah yang membuat cookie pengatur tidak bisa dikarang
+sendiri.
+
+`nickname` dideklarasikan sendiri oleh klien — dikirim di body request dan hanya
+dibersihkan panjangnya. Memeriksa `nickname === "rafif"` tidak memberi
+perlindungan: siapa pun bisa mengetik nama itu, atau memanggil API langsung
+dengan nama tersebut. Hanya PIN yang tidak bisa dipalsukan.
+
+`NEXT_PUBLIC_ADMIN_LABEL` hanya label tampilan dan **tidak** memberi wewenang.
+
+### Siapa boleh apa
+
+| Aksi | Pengatur | Peserta |
+|---|---|---|
+| Cari lagu | ya | **ya** |
+| **Tambah lagu ke antrean** | ya | **ya** |
+| Antre seisi playlist | ya | **ya** |
+| Volume & mute (lokal per PC) | ya | **ya** |
+| Lihat antrean, riwayat, playlist | ya | **ya** |
+| Play / pause / skip / sebelumnya | ya | tidak |
+| Geser posisi lagu | ya | tidak |
+| Hapus lagu dari antrean | ya | hanya lagunya sendiri, sebelum diputar |
+| Urutkan antrean (drag) | ya | tidak |
+| Buat / hapus playlist | ya | tidak |
+| Simpan lagu ke playlist | ya | tidak |
+
+### Dua hal yang sengaja dirancang begitu
+
+**`ADMIN_PIN` kosong = pembatasan mati.** Kalau gagal ke arah terkunci, deploy
+baru tidak akan bisa memutar apa pun sama sekali. UI menampilkan pemberitahuan
+saat pembatasan tidak aktif.
+
+**Maju otomatis saat lagu habis TIDAK dikunci.** Itu dipicu browser conductor,
+bukan manusia. Kalau ikut dikunci, musik berhenti total begitu pengatur tidak
+online. Pengamanannya tetap ada lewat pemeriksaan `version`, bukan lewat
+identitas.
+
+### Kepemilikan lagu memakai clientId
+
+Aturan "boleh menghapus lagu sendiri" diperiksa lewat kolom
+`added_by_client_id`, bukan `added_by`. Nickname bisa diaku siapa saja — cukup
+mengetik nama orang lain — sehingga kepemilikan berbasis nama tidak bisa
+ditegakkan. `clientId` adalah UUID acak di `localStorage` dan tidak bisa ditebak.
+
+Lagu yang ditambahkan **sebelum** kolom ini ada bernilai null, jadi hanya
+pengatur yang bisa mengeluarkannya.
+
+> Kolom itu datang dari migration. Kalau kode sudah ter-deploy tetapi SQL-nya
+> belum dijalankan, menambah lagu tetap berhasil — hanya tanpa catatan
+> kepemilikan — dan peringatan tercatat di log server. Perilakunya pulih sendiri
+> setelah migration dijalankan.
+
+### Batas kepercayaan pada riwayat aksi
+
+Tab **Aktivitas** mencatat dua hal yang tingkat kepercayaannya berbeda:
+
+| Field | Asal | Bisa dipercaya? |
+|---|---|---|
+| lencana **pengatur** | cookie ber-HMAC, diverifikasi server | **ya** |
+| nama pelaku | dikirim klien, seperti `added_by` di antrean | **tidak** |
+
+Jadi "pengatur menjeda lagu" bisa dipercaya; "rafif" di sebelahnya hanya label
+yang dikirim browser. Cukup untuk jukebox kantor, tapi bukan jejak audit yang
+tahan sengketa.
+
+PIN **tidak pernah** dicatat maupun ditampilkan.
+
+### Menyembunyikan tombol bukan kontrol akses
+
+Penegakannya ada di setiap route handler, bukan di tampilan. Buktinya bisa
+diperiksa tanpa browser:
+
+```bash
+# Harus 403
+curl -X POST localhost:3000/api/room/kantor/control   -H 'Content-Type: application/json' -d '{"action":"pause"}'
+
+# Tetap 403 — nama tidak memberi wewenang
+curl -X POST localhost:3000/api/room/kantor/control   -H 'Content-Type: application/json'   -d '{"action":"pause","nickname":"rafif"}'
+
+# Harus 200 — ini yang memang terbuka untuk semua
+curl -X POST localhost:3000/api/room/kantor/queue   -H 'Content-Type: application/json'   -d '{"track":{"videoId":"...","title":"..."},"nickname":"Budi"}'
+```
 
 ---
 
@@ -180,7 +315,7 @@ langkah**, bukan tiga puluh.
 ## Pengujian
 
 ```bash
-npm test         # 45 unit test: sinkronisasi + penataan urutan antrean
+npm test         # 81 unit test: sinkronisasi, antrean, wewenang, lirik, PIN
 npm run build    # produksi + typecheck
 npm run db:check # validasi migration terhadap Postgres sungguhan (butuh Docker)
 ```
@@ -296,6 +431,18 @@ sederhana seperti `/api/time` yang tidak punya dependency apa pun, dan semua
 Kalau pernah menjalankan `npm run build`, pakai `npm run dev:clean` alih-alih
 `npm run dev` untuk kembali ke mode pengembangan.
 
+### Semua route 500 setelah `npm install` atau upgrade
+
+Gejalanya menyesatkan: **setiap** permintaan gagal, termasuk `/api/time` yang
+tidak punya dependensi apa pun. Di log muncul hal seperti
+`Incompatible React versions` atau `ENOENT ...node_modules/next/...`.
+
+Penyebabnya `node_modules` ditimpa **sementara `next dev` masih berjalan**, jadi
+proses lama memegang module graph yang sudah tidak ada. Perbaikannya: hentikan
+dev server, lalu `npm run dev:clean`.
+
+Jangan jalankan `npm install` atau upgrade saat `next dev` hidup.
+
 ### Pencarian lagu gagal
 
 Perbarui `YTMUSIC_CLIENT_VERSION` — lihat bagian Pemeliharaan di bawah.
@@ -336,9 +483,17 @@ hooks/
 
 lib/sort-order.ts                 perhitungan sort_order (server + klien)
   lib/queue-order.ts                terjemahan hasil drag-and-drop
+  lib/lyrics.ts                     pemilihan baris lirik aktif
+  lib/activity.ts                   pencatatan riwayat (best-effort)
+  lib/auth.ts                       wewenang pengatur
+  lib/admin-pin.ts                  sumber PIN (database -> env) + cache
+  lib/admin-token.ts                token sesi (HMAC)
 
 components/
   AddToPlaylistButton.tsx           menu pilih playlist (pengganti window.prompt)
+  LyricsOverlay.tsx                 lirik layar penuh, baris aktif disorot
+  ActivityPanel.tsx                 riwayat siapa melakukan apa
+  AdminPinDialog.tsx                masuk sebagai pengatur
   PlaylistPanel.tsx                 daftar playlist + tampilan isinya
   Queue.tsx                         antrean dengan drag-and-drop
 

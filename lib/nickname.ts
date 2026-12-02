@@ -54,3 +54,38 @@ export function getStoredMuted(): boolean {
 export function storeMuted(muted: boolean): void {
   window.localStorage.setItem(MUTED_KEY, muted ? "1" : "0");
 }
+
+/* ------------------------------------------------------------------ */
+/* Lebar panel kanan                                                   */
+/* ------------------------------------------------------------------ */
+
+const PANEL_WIDTH_KEY = "musik-kantor:panelWidth";
+
+/** Lebar bawaan panel antrean/playlist, dalam piksel (setara 22rem). */
+export const PANEL_WIDTH_DEFAULT = 352;
+
+/**
+ * Batas lebar panel.
+ *
+ * Batas bawah mencegah panel digeser sampai hilang (dan jadi tidak bisa
+ * ditarik kembali); batas atas mencegahnya menelan area pencarian.
+ */
+export const PANEL_WIDTH_MIN = 280;
+export const PANEL_WIDTH_MAX = 640;
+
+export function clampPanelWidth(width: number): number {
+  if (!Number.isFinite(width)) return PANEL_WIDTH_DEFAULT;
+  return Math.max(PANEL_WIDTH_MIN, Math.min(PANEL_WIDTH_MAX, Math.round(width)));
+}
+
+/** Lebar panel tersimpan — LOKAL per PC, tidak disinkronkan antar pengguna. */
+export function getStoredPanelWidth(): number {
+  if (typeof window === "undefined") return PANEL_WIDTH_DEFAULT;
+  const raw = window.localStorage.getItem(PANEL_WIDTH_KEY);
+  if (raw === null) return PANEL_WIDTH_DEFAULT;
+  return clampPanelWidth(Number.parseInt(raw, 10));
+}
+
+export function storePanelWidth(width: number): void {
+  window.localStorage.setItem(PANEL_WIDTH_KEY, String(clampPanelWidth(width)));
+}

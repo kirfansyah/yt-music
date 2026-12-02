@@ -1,0 +1,72 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+/**
+ * Pembuatan dan pemeriksaan token sesi pengatur.
+ *
+ * Dipisah dari lib/auth.ts yang mengimpor `next/headers` dan `next/server`,
+ * supaya logika kriptonya bisa diuji dengan runner Node biasa tanpa menyeret
+ * seluruh runtime Next.
+ *
+ * Token terverifikasi sendiri: `${expiresAt}.${hmac}`, dengan hmac =
+ * HMAC-SHA256 berkunci PIN atas string `admin|${expiresAt}`. Karena itu tidak
+ * perlu tabel sesi — tidak ada tambahan beban database dan tidak ada yang
+ * perlu dibersihkan berkala.
+ */
+
+/** 30 hari, supaya pengatur tidak perlu mengetik PIN setiap hari. */
+export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Perbandingan yang tidak membocorkan kecocokan lewat lama waktu eksekusi. */
+export function safeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  // timingSafeEqual melempar bila panjang berbeda, jadi panjang dibandingkan
+  // lebih dulu. Panjang PIN bukan rahasia yang berarti.
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+function sign(secret: string, expiresAt: number): string {
+  return createHmac("sha256", secret)
+    .update(`admin|${expiresAt}`)
+    .digest("hex");
+}
+
+/** Membuat nilai cookie sesi pengatur. */
+export function createToken(
+  secret: string,
+  now: number = Date.now(),
+): { value: string; maxAgeSeconds: number; expiresAt: number } {
+  const expiresAt = now + SESSION_TTL_MS;
+  return {
+    value: `${expiresAt}.${sign(secret, expiresAt)}`,
+    maxAgeSeconds: Math.floor(SESSION_TTL_MS / 1000),
+    expiresAt,
+  };
+}
+
+/**
+ * Memeriksa nilai cookie.
+ *
+ * Menolak bila: bukan string, bentuknya salah, kedaluwarsa, atau tanda
+ * tangannya tidak cocok dengan PIN yang berlaku. Mengganti PIN di server
+ * otomatis membatalkan semua token lama, karena PIN itulah kuncinya.
+ */
+export function checkToken(
+  secret: string,
+  value: unknown,
+  now: number = Date.now(),
+): boolean {
+  if (!secret) return false;
+  if (typeof value !== "string") return false;
+
+  const separator = value.lastIndexOf(".");
+  if (separator <= 0) return false;
+
+  const expiresAt = Number(value.slice(0, separator));
+  const signature = value.slice(separator + 1);
+
+  if (!Number.isFinite(expiresAt) || expiresAt <= now) return false;
+
+  return safeEqual(signature, sign(secret, expiresAt));
+}

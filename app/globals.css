@@ -98,3 +98,14 @@ body {
     cursor: grabbing;
   }
 }
+
+/*
+ * Pegangan geser pembatas panel.
+ *
+ * Area tangkapnya dibuat lebih lebar daripada garisnya yang terlihat (4 px),
+ * supaya tidak perlu presisi tinggi untuk mengenainya.
+ */
+.panel-resizer {
+  cursor: col-resize;
+  touch-action: none;
+}

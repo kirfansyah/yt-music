@@ -6,12 +6,16 @@ import {
   removeTrackFromPlaylist,
 } from "@/lib/playlists";
 import { errorResponse, readJson, sanitizeNickname } from "@/lib/api-helpers";
+import { isAdminRequest, requireAdmin } from "@/lib/auth";
+import { logActivity } from "@/lib/activity";
 import type { Track } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 type Params = { params: Promise<{ playlistId: string }> };
+
+const CLIENT_ID_HEADER = "x-client-id";
 
 type Body = {
   op?: "addTrack" | "removeTrack" | "enqueue";
@@ -21,7 +25,26 @@ type Body = {
   nickname?: string;
 };
 
-/** POST — operasi pada satu playlist: tambah lagu, hapus lagu, muat ke antrean. */
+/** Riwayat butuh roomId; operasi playlist tidak selalu mengirimkannya. */
+const logIfRoom = (
+  roomId: string | undefined,
+  entry: Parameters<typeof logActivity>[1],
+) => {
+  if (roomId) logActivity(roomId, entry);
+};
+
+/**
+ * POST — operasi pada satu playlist.
+ *
+ * Penjagaannya PER-OPERASI, bukan satu untuk seluruh route:
+ *
+ *   addTrack / removeTrack  -> pengatur (mengubah isi koleksi bersama)
+ *   enqueue                 -> SEMUA ORANG
+ *
+ * `enqueue` dibiarkan terbuka karena hasilnya adalah menambah lagu ke antrean,
+ * dan itu tepat satu-satunya hal yang memang boleh dilakukan semua orang.
+ * Menguncinya akan membuat playlist tidak ada gunanya bagi non-pengatur.
+ */
 export async function POST(request: Request, { params }: Params) {
   const { playlistId } = await params;
   const body = await readJson<Body>(request);
@@ -29,6 +52,9 @@ export async function POST(request: Request, { params }: Params) {
   try {
     switch (body?.op) {
       case "addTrack": {
+        const denied = await requireAdmin();
+        if (denied) return denied;
+
         const track = body.track;
         if (!track?.videoId || !track.title) {
           return NextResponse.json(
@@ -44,10 +70,21 @@ export async function POST(request: Request, { params }: Params) {
           durationMs: Number(track.durationMs) || 0,
           thumbnailUrl: track.thumbnailUrl ?? null,
         });
+
+        logIfRoom(body.roomId, {
+          actor: sanitizeNickname(body.nickname),
+          isAdmin: true,
+          action: "playlist_add_track",
+          detail: track.title,
+        });
+
         return NextResponse.json({ ok: true });
       }
 
       case "removeTrack": {
+        const denied = await requireAdmin();
+        if (denied) return denied;
+
         if (!body.itemId) {
           return NextResponse.json(
             { error: "Field itemId wajib ada." },
@@ -55,6 +92,13 @@ export async function POST(request: Request, { params }: Params) {
           );
         }
         await removeTrackFromPlaylist(body.itemId);
+
+        logIfRoom(body.roomId, {
+          actor: sanitizeNickname(body.nickname),
+          isAdmin: true,
+          action: "playlist_remove_track",
+        });
+
         return NextResponse.json({ ok: true });
       }
 
@@ -65,11 +109,25 @@ export async function POST(request: Request, { params }: Params) {
             { status: 400 },
           );
         }
+
+        // Lagu hasil "Antre semua" tetap dicatat kepemilikannya, supaya
+        // penambahnya bisa mengeluarkannya sendiri kalau salah playlist.
+        const clientId =
+          request.headers.get(CLIENT_ID_HEADER)?.trim().slice(0, 64) || null;
+
         const added = await enqueuePlaylist(
           body.roomId,
           playlistId,
           sanitizeNickname(body.nickname),
+          clientId,
         );
+        logActivity(body.roomId, {
+          actor: sanitizeNickname(body.nickname),
+          isAdmin: await isAdminRequest(),
+          action: "playlist_enqueue",
+          detail: `${added} lagu`,
+        });
+
         return NextResponse.json({ added });
       }
 
@@ -84,8 +142,11 @@ export async function POST(request: Request, { params }: Params) {
   }
 }
 
-/** DELETE — menghapus playlist beserta isinya. */
+/** DELETE — menghapus playlist beserta isinya. Hanya pengatur. */
 export async function DELETE(_request: Request, { params }: Params) {
+  const denied = await requireAdmin();
+  if (denied) return denied;
+
   const { playlistId } = await params;
 
   try {

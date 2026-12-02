@@ -1,4 +1,4 @@
-import type { Track } from "./types";
+import type { LyricLine, Lyrics, Track } from "./types";
 
 /**
  * Klien pencarian YouTube Music lewat API internal InnerTube (WEB_REMIX).
@@ -24,6 +24,11 @@ const DEFAULT_CLIENT_VERSION = "1.20241127.01";
  * dipakai web YouTube Music sendiri saat tab Songs dipilih.
  */
 const PARAMS_SONGS_ONLY = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D";
+
+/** Versi client InnerTube, bisa diperbarui lewat env tanpa ubah kode. */
+function ytmusicClientVersion(): string {
+  return process.env.YTMUSIC_CLIENT_VERSION || DEFAULT_CLIENT_VERSION;
+}
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
@@ -215,8 +220,7 @@ export async function searchSongs(query: string, limit = 25): Promise<Track[]> {
     context: {
       client: {
         clientName: "WEB_REMIX",
-        clientVersion:
-          process.env.YTMUSIC_CLIENT_VERSION || DEFAULT_CLIENT_VERSION,
+        clientVersion: ytmusicClientVersion(),
         hl: "en", // hl=en memberi durasi "4:02"; locale lain memberi "4.02"
         gl: "ID",
       },
@@ -260,4 +264,228 @@ export async function searchSongs(query: string, limit = 25): Promise<Track[]> {
   }
 
   return tracks;
+}
+
+/* ------------------------------------------------------------------ */
+/* Lirik                                                              */
+/* ------------------------------------------------------------------ */
+
+const INNERTUBE_NEXT_URL =
+  "https://music.youtube.com/youtubei/v1/next?prettyPrint=false";
+const INNERTUBE_BROWSE_URL =
+  "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false";
+
+/**
+ * Client yang memberi lirik BERSINKRON WAKTU.
+ *
+ * Terverifikasi langsung: `WEB_REMIX` hanya mengembalikan teks utuh
+ * (`timedLyricsData` kosong), sementara `IOS_MUSIC` mengembalikan 40 baris
+ * ber-`cueRange` lengkap dengan startTimeMilliseconds/endTimeMilliseconds.
+ * Karena posisi pemutaran di aplikasi ini sudah disinkronkan ke clock server,
+ * baris yang menyala otomatis sama di semua PC.
+ */
+const IOS_MUSIC_CLIENT = { clientName: "IOS_MUSIC", clientVersion: "7.14.2" };
+
+function innertubeBody(
+  client: { clientName: string; clientVersion: string },
+  extra: Json,
+): Json {
+  return {
+    context: { client: { ...client, hl: "en", gl: "ID" } },
+    ...extra,
+  };
+}
+
+async function innertubePost(url: string, body: Json): Promise<Json | null> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "User-Agent": UA,
+      Origin: "https://music.youtube.com",
+      Referer: "https://music.youtube.com/",
+    },
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+
+  if (!res.ok) return null;
+  return (await res.json()) as Json;
+}
+
+/**
+ * Mencari browseId tab "Lyrics" untuk sebuah lagu.
+ *
+ * browseId-nya TIDAK bisa diturunkan dari videoId (bentuknya `MPLYt_...` dengan
+ * akhiran yang tidak berhubungan), jadi langkah ini memang perlu satu panggilan
+ * tersendiri. Hasil akhirnya di-cache di edge, sehingga satu lagu cukup sekali
+ * untuk semua PC.
+ */
+async function findLyricsBrowseId(videoId: string): Promise<string | null> {
+  const json = await innertubePost(
+    INNERTUBE_NEXT_URL,
+    innertubeBody(
+      { clientName: "WEB_REMIX", clientVersion: ytmusicClientVersion() },
+      { videoId, playlistId: `RDAMVM${videoId}`, isAudioOnly: true },
+    ),
+  );
+  if (!json) return null;
+
+  for (const tab of collectByKey(json, "tabRenderer")) {
+    const browseId = (
+      (tab["endpoint"] as Json | undefined)?.["browseEndpoint"] as
+        | Json
+        | undefined
+    )?.["browseId"];
+
+    if (typeof browseId === "string" && browseId.startsWith("MPLY")) {
+      return browseId;
+    }
+  }
+  return null;
+}
+
+function extractSource(json: Json): string | null {
+  for (const key of ["sourceMessage", "footer"]) {
+    for (const node of collectByKey(json, key)) {
+      const runs = (node as Json)["runs"] as { text?: string }[] | undefined;
+      if (runs) {
+        const text = runs.map((r) => r.text ?? "").join("").trim();
+        if (text) return text;
+      }
+    }
+  }
+
+  // IOS_MUSIC menaruh atribusi sebagai string biasa, bukan objek runs.
+  const walk = (node: unknown): string | null => {
+    if (typeof node === "string") return null;
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const hit = walk(child);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    if (node && typeof node === "object") {
+      const obj = node as Json;
+      const direct = obj["sourceMessage"];
+      if (typeof direct === "string" && direct.trim()) return direct.trim();
+      for (const value of Object.values(obj)) {
+        const hit = walk(value);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+
+  return walk(json);
+}
+
+/**
+ * Membaca baris bertimestamp dari respons client IOS_MUSIC.
+ *
+ * Tidak memakai collectByKey karena helper itu hanya mengumpulkan nilai
+ * bertipe objek, sedangkan `timedLyricsData` adalah ARRAY — jadi pohonnya
+ * ditelusuri sendiri di sini.
+ */
+export function parseTimedLyrics(json: Json): LyricLine[] {
+  const lines: LyricLine[] = [];
+
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const child of node) walk(child);
+      return;
+    }
+    if (!node || typeof node !== "object") return;
+
+    const obj = node as Json;
+    const timed = obj["timedLyricsData"];
+
+    if (Array.isArray(timed)) {
+      for (const entry of timed as Json[]) {
+        const cue = entry["cueRange"] as Json | undefined;
+        const text = entry["lyricLine"];
+        const startMs = Number(cue?.["startTimeMilliseconds"]);
+        const endMs = Number(cue?.["endTimeMilliseconds"]);
+
+        if (
+          typeof text === "string" &&
+          Number.isFinite(startMs) &&
+          Number.isFinite(endMs)
+        ) {
+          lines.push({ startMs, endMs, text });
+        }
+      }
+    }
+
+    for (const value of Object.values(obj)) walk(value);
+  };
+
+  walk(json);
+
+  // Urutkan demi aman: pencarian biner di lib/lyrics.ts mengandalkan urutan.
+  lines.sort((a, b) => a.startMs - b.startMs);
+  return lines;
+}
+
+/** Membaca lirik teks utuh dari respons client WEB_REMIX. */
+export function parsePlainLyrics(json: Json): string | null {
+  for (const shelf of collectByKey(json, "musicDescriptionShelfRenderer")) {
+    const description = shelf["description"] as Json | undefined;
+    const runs = description?.["runs"] as { text?: string }[] | undefined;
+    if (!runs) continue;
+
+    const text = runs.map((r) => r.text ?? "").join("").trim();
+    if (text) return text;
+  }
+  return null;
+}
+
+/**
+ * Mengambil lirik sebuah lagu.
+ *
+ * Mencoba lirik bersinkron lebih dulu, lalu jatuh ke teks utuh. Mengembalikan
+ * null bila lagunya memang tidak punya lirik — itu hal yang biasa, bukan error.
+ */
+export async function fetchLyrics(videoId: string): Promise<Lyrics | null> {
+  const browseId = await findLyricsBrowseId(videoId);
+  if (!browseId) return null;
+
+  // 1) Lirik bersinkron.
+  const timedJson = await innertubePost(
+    INNERTUBE_BROWSE_URL,
+    innertubeBody(IOS_MUSIC_CLIENT, { browseId }),
+  );
+
+  if (timedJson) {
+    const lines = parseTimedLyrics(timedJson);
+    if (lines.length > 0) {
+      return {
+        videoId,
+        lines,
+        plainText: null,
+        source: extractSource(timedJson),
+      };
+    }
+  }
+
+  // 2) Teks utuh tanpa penanda waktu.
+  const plainJson = await innertubePost(
+    INNERTUBE_BROWSE_URL,
+    innertubeBody(
+      { clientName: "WEB_REMIX", clientVersion: ytmusicClientVersion() },
+      { browseId },
+    ),
+  );
+  if (!plainJson) return null;
+
+  const plainText = parsePlainLyrics(plainJson);
+  if (!plainText) return null;
+
+  return {
+    videoId,
+    lines: [],
+    plainText,
+    source: extractSource(plainJson),
+  };
 }

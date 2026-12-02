@@ -14,6 +14,7 @@
 #   2. migration jalan ULANG tanpa error (idempoten)
 #   3. hak akses persis sesuai rancangan: anon hanya SELECT
 #   4. anon benar-benar DITOLAK saat mencoba menulis
+#   5. anon TIDAK BISA membaca app_settings (tabel berisi PIN pengatur)
 #
 # Butuh Docker. Pemakaian: npm run db:check
 
@@ -68,13 +69,13 @@ run_migration() {
   echo "$out" | grep -vi "notice:\|skipping" | sed 's/^/    /' || true
 }
 
-echo "==> [1/4] Migration di database kosong"
+echo "==> [1/5] Migration di database kosong"
 run_migration "migration gagal di database kosong"
 
-echo "==> [2/4] Migration dijalankan ulang (uji idempoten)"
+echo "==> [2/5] Migration dijalankan ulang (uji idempoten)"
 run_migration "migration tidak idempoten — gagal saat dijalankan kedua kali"
 
-echo "==> [3/4] Memeriksa hak akses"
+echo "==> [3/5] Memeriksa hak akses"
 GRANTS=$(psql_run -tAc "
   select grantee || '=' || string_agg(distinct privilege_type, ',' order by privilege_type)
   from information_schema.role_table_grants
@@ -92,7 +93,7 @@ if ! echo "$GRANTS" | grep -qx "service_role=DELETE,INSERT,SELECT,UPDATE"; then
   exit 1
 fi
 
-echo "==> [4/4] Memastikan anon ditolak saat menulis"
+echo "==> [4/5] Memastikan anon ditolak saat menulis"
 DENIED=$(psql_run -tAc "
   set role anon;
   insert into queue_items (room_id, video_id, title, duration_ms, sort_order)
@@ -103,6 +104,51 @@ if ! echo "$DENIED" | grep -qi "permission denied"; then
   exit 1
 fi
 echo "    anon ditolak sesuai harapan"
+
+echo "==> [5/5] Memastikan anon TIDAK BISA membaca PIN pengatur"
+
+# Asersi ini berdiri sendiri, TIDAK bisa digantikan oleh pemeriksaan [3/5].
+#
+# Pemeriksaan itu mengelompokkan hak akses per role lalu membandingkan himpunan
+# privilege-nya, sehingga tabel BARU yang salah grant tetap lolos: anon tetap
+# terlihat "=SELECT" karena ia memang punya SELECT di tabel-tabel lain.
+#
+# Dan kalau yang lolos itu adalah app_settings, akibatnya PIN pengatur bisa
+# dibaca siapa pun dengan anon key — langsung dari browser, karena klien
+# memang membaca Supabase secara langsung.
+SETTINGS_GRANTS=$(psql_run -tAc "
+  select coalesce(string_agg(privilege_type, ','), '')
+  from information_schema.role_table_grants
+  where table_schema='public' and grantee='anon' and table_name='app_settings';")
+
+if [ -n "$(echo "$SETTINGS_GRANTS" | tr -d '[:space:]')" ]; then
+  echo "GAGAL: anon punya hak [$SETTINGS_GRANTS] pada app_settings." >&2
+  echo "       Tabel itu memuat PIN pengatur, dan klien membaca Supabase" >&2
+  echo "       langsung dengan anon key — jadi hak sekecil apa pun di sini" >&2
+  echo "       membuat PIN terbaca publik." >&2
+  exit 1
+fi
+echo "    anon tidak punya hak apa pun pada app_settings"
+
+DENIED_READ=$(psql_run -tAc "
+  set role anon;
+  select value from app_settings where key='admin_pin';" 2>&1 || true)
+
+if ! echo "$DENIED_READ" | grep -qi "permission denied"; then
+  echo "GAGAL: anon berhasil membaca app_settings. Seharusnya ditolak." >&2
+  echo "       Jawaban: $DENIED_READ" >&2
+  exit 1
+fi
+echo "    anon ditolak saat membaca PIN"
+
+# service_role harus tetap bisa, kalau tidak aplikasinya sendiri tidak jalan.
+if ! psql_run -tAc "
+  set role service_role;
+  select 1 from app_settings where key='admin_pin';" >/dev/null 2>&1; then
+  echo "GAGAL: service_role tidak bisa membaca app_settings." >&2
+  exit 1
+fi
+echo "    service_role tetap bisa membacanya"
 
 echo
 echo "SEMUA PEMERIKSAAN MIGRATION LULUS"

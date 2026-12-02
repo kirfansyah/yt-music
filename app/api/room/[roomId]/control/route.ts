@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { advanceRoom, pause, play, previousTrack, seek } from "@/lib/room";
 import { errorResponse, readJson } from "@/lib/api-helpers";
+import { requireAdmin } from "@/lib/auth";
+import { logActivity } from "@/lib/activity";
+import { sanitizeNickname } from "@/lib/api-helpers";
 import type { ControlAction } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -17,6 +20,11 @@ type Params = { params: Promise<{ roomId: string }> };
  * diperlukan pada /advance, yang dipicu otomatis oleh banyak klien sekaligus.
  */
 export async function POST(request: Request, { params }: Params) {
+  // Seluruh kontrol pemutaran hanya untuk pengatur: play, pause, seek, skip,
+  // dan prev semuanya mengubah apa yang didengar 30 PC sekaligus.
+  const denied = await requireAdmin();
+  if (denied) return denied;
+
   const { roomId } = await params;
   const body = await readJson<ControlAction>(request);
 
@@ -27,12 +35,20 @@ export async function POST(request: Request, { params }: Params) {
     );
   }
 
+  // Pelaku untuk riwayat. Sampai di sini berarti cookie pengatur sudah lolos,
+  // jadi is_admin pasti true — nama di bawah tetap sekadar label.
+  const actor = sanitizeNickname(body.actor);
+  const note = (action: Parameters<typeof logActivity>[1]["action"]) =>
+    logActivity(roomId, { actor, isAdmin: true, action });
+
   try {
     switch (body.action) {
       case "play":
+        note("play");
         return NextResponse.json({ state: await play(roomId) });
 
       case "pause":
+        note("pause");
         return NextResponse.json({ state: await pause(roomId) });
 
       case "seek": {
@@ -43,15 +59,18 @@ export async function POST(request: Request, { params }: Params) {
             { status: 400 },
           );
         }
+        note("seek");
         return NextResponse.json({ state: await seek(roomId, positionMs) });
       }
 
       case "skip":
+        note("skip");
         return NextResponse.json({
           state: await advanceRoom(roomId, body.expectedVersion ?? null),
         });
 
       case "prev":
+        note("prev");
         return NextResponse.json({ state: await previousTrack(roomId) });
 
       default:

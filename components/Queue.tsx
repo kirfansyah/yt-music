@@ -10,6 +10,16 @@ type Props = {
   currentItem: QueueItem | null;
   upNext: QueueItem[];
   history: QueueItem[];
+  /** Pengatur boleh menata urutan dan mengeluarkan lagu siapa pun. */
+  isAdmin: boolean;
+  /**
+   * Boleh tidak lagu ini dikeluarkan oleh orang yang sedang memakai aplikasi.
+   *
+   * Aturannya datang dari RoomApp, yang memakai fungsi bersama di
+   * lib/queue-permissions.ts — fungsi yang sama dipakai server untuk menegakkan,
+   * supaya tampilan dan penegakan tidak pernah berbeda.
+   */
+  canRemove: (item: QueueItem) => boolean;
   onRemove: (itemId: string) => void;
   /** Memindahkan lagu ke antara dua tetangga. */
   onReorder: (
@@ -25,6 +35,8 @@ export function Queue({
   currentItem,
   upNext,
   history,
+  isAdmin,
+  canRemove,
   onRemove,
   onReorder,
 }: Props) {
@@ -136,7 +148,7 @@ export function Queue({
             <h3 className="text-xs font-semibold tracking-wide text-[var(--color-muted)] uppercase">
               Berikutnya · {upNext.length}
             </h3>
-            {upNext.length > 1 && (
+            {isAdmin && upNext.length > 1 && (
               <span className="text-[10px] text-[var(--color-muted)]">
                 geser untuk menata
               </span>
@@ -156,7 +168,7 @@ export function Queue({
                   key={item.id}
                   item={item}
                   subtitle={`${item.artist} • oleh ${item.added_by}`}
-                  draggable
+                  draggable={isAdmin}
                   dragging={isDragging}
                   dropMarker={marker}
                   onDragStart={(event) => {
@@ -180,10 +192,12 @@ export function Queue({
                       </span>
 
                       {/*
-                        Tombol panah tetap ada: drag-and-drop HTML5 tidak
-                        bekerja di perangkat sentuh dan tidak bisa diakses
-                        lewat keyboard, jadi ini jalur alternatifnya.
+                        Tombol panah tetap ada untuk pengatur: drag-and-drop
+                        HTML5 tidak bekerja di perangkat sentuh dan tidak bisa
+                        diakses lewat keyboard, jadi ini jalur alternatifnya.
                       */}
+                      {isAdmin && (
+                        <>
                       <button
                         type="button"
                         title="Naikkan"
@@ -207,15 +221,27 @@ export function Queue({
                       >
                         <DownIcon className="h-3.5 w-3.5" />
                       </button>
+                        </>
+                      )}
 
-                      <button
-                        type="button"
-                        title="Keluarkan dari antrean"
-                        onClick={() => onRemove(item.id)}
-                        className="rounded-full p-1.5 text-[var(--color-muted)] opacity-0 transition hover:bg-[var(--color-surface-3)] hover:text-[var(--color-accent)] group-hover:opacity-100"
-                      >
-                        <TrashIcon className="h-3.5 w-3.5" />
-                      </button>
+                      {/*
+                        Non-pengatur hanya melihat tombol ini pada lagu yang ia
+                        tambahkan sendiri dan belum mulai diputar.
+                      */}
+                      {canRemove(item) && (
+                        <button
+                          type="button"
+                          title={
+                            isAdmin
+                              ? "Keluarkan dari antrean"
+                              : "Keluarkan lagu yang kamu tambahkan"
+                          }
+                          onClick={() => onRemove(item.id)}
+                          className="rounded-full p-1.5 text-[var(--color-muted)] opacity-0 transition hover:bg-[var(--color-surface-3)] hover:text-[var(--color-accent)] group-hover:opacity-100"
+                        >
+                          <TrashIcon className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   }
                 />
@@ -238,14 +264,16 @@ export function Queue({
                 dimmed
                 subtitle={`${item.artist} • oleh ${item.added_by}`}
                 trailing={
-                  <button
-                    type="button"
-                    title="Hapus dari riwayat"
-                    onClick={() => onRemove(item.id)}
-                    className="flex-none rounded-full p-1.5 text-[var(--color-muted)] opacity-0 transition hover:bg-[var(--color-surface-3)] hover:text-[var(--color-accent)] group-hover:opacity-100"
-                  >
-                    <TrashIcon className="h-3.5 w-3.5" />
-                  </button>
+                  isAdmin ? (
+                    <button
+                      type="button"
+                      title="Hapus dari riwayat"
+                      onClick={() => onRemove(item.id)}
+                      className="flex-none rounded-full p-1.5 text-[var(--color-muted)] opacity-0 transition hover:bg-[var(--color-surface-3)] hover:text-[var(--color-accent)] group-hover:opacity-100"
+                    >
+                      <TrashIcon className="h-3.5 w-3.5" />
+                    </button>
+                  ) : null
                 }
               />
             ))}

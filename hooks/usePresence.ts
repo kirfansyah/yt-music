@@ -31,10 +31,22 @@ export function usePresence(roomId: string, nickname: string | null) {
     () => (typeof window === "undefined" ? "" : getClientId()),
     [],
   );
-  const joinedAtRef = useRef(Date.now());
+  /**
+   * Waktu bergabung, ditetapkan sekali saat effect pertama berjalan.
+   *
+   * Sebelumnya memakai `useRef(Date.now())`, tetapi argumen useRef dievaluasi
+   * pada SETIAP render — jadi `Date.now()` dipanggil berulang di dalam fase
+   * render, padahal nilainya hanya dipakai yang pertama. Memanggil fungsi tak-
+   * murni selama render juga tidak aman saat React merender ulang secara
+   * spekulatif. Menetapkannya di dalam effect menghilangkan keduanya.
+   */
+  const joinedAtRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!nickname || !clientId) return;
+
+    joinedAtRef.current ??= Date.now();
+    const joinedAt = joinedAtRef.current;
 
     const channel = getSupabaseBrowser().channel(`room-presence:${roomId}`, {
       config: { presence: { key: clientId } },
@@ -73,7 +85,7 @@ export function usePresence(roomId: string, nickname: string | null) {
         await channel.track({
           clientId,
           nickname,
-          joinedAt: joinedAtRef.current,
+          joinedAt,
         } satisfies Participant);
       });
 
