@@ -21,6 +21,7 @@ import { getPublicConfigError } from "@/lib/config";
 import { JoinDialog } from "./JoinDialog";
 import { AdminPinDialog } from "./AdminPinDialog";
 import { LyricsOverlay } from "./LyricsOverlay";
+import { MobileSheet } from "./MobileSheet";
 import { SetupNotice } from "./SetupNotice";
 import { SearchResults } from "./SearchResults";
 import { Queue } from "./Queue";
@@ -29,6 +30,7 @@ import { ActivityPanel } from "./ActivityPanel";
 import { PlayerBar } from "./player/PlayerBar";
 import {
   ActivityIcon,
+  KeyIcon,
   PlaylistIcon,
   QueueIcon,
   SearchIcon,
@@ -72,6 +74,7 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [pinDialogOpen, setPinDialogOpen] = useState(false);
   const [lyricsOpen, setLyricsOpen] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
 
   /**
    * Lebar panel kanan, bisa digeser dan tersimpan LOKAL per PC.
@@ -579,6 +582,77 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
 
   const isPlaying = state?.is_playing ?? false;
 
+  /*
+   * Baris tab dan isinya didefinisikan SEKALI lalu dipakai dua kali: oleh
+   * panel samping (md ke atas) dan oleh panel geser di ponsel.
+   *
+   * Dibuat begini, bukan disalin, supaya tidak ada versi yang tertinggal saat
+   * salah satunya diperbaiki. State `tab` pun satu, jadi tab yang dipilih di
+   * ponsel tetap sama setelah layar diperbesar.
+   */
+  const panelTabs = (
+    <div className="flex gap-1">
+      <TabButton
+        active={tab === "queue"}
+        onClick={() => setTab("queue")}
+        icon={<QueueIcon className="h-4 w-4" />}
+        label="Antrean"
+      />
+      <TabButton
+        active={tab === "playlists"}
+        onClick={() => setTab("playlists")}
+        icon={<PlaylistIcon className="h-4 w-4" />}
+        label="Playlist"
+      />
+      <TabButton
+        active={tab === "activity"}
+        onClick={() => setTab("activity")}
+        icon={<ActivityIcon className="h-4 w-4" />}
+        label="Aktivitas"
+      />
+    </div>
+  );
+
+  const panelContent =
+    tab === "queue" ? (
+      loading ? (
+        <p className="px-2 text-sm text-[var(--color-muted)]">Memuat room...</p>
+      ) : error ? (
+        <p className="px-2 text-sm text-[var(--color-accent)]">{error}</p>
+      ) : (
+        <Queue
+          currentItem={currentItem}
+          upNext={upNext}
+          history={history}
+          isAdmin={isAdmin}
+          canRemove={canRemoveItem}
+          onRemove={removeItem}
+          onReorder={reorderQueue}
+        />
+      )
+    ) : tab === "activity" ? (
+      <ActivityPanel
+        entries={activityEntries}
+        loading={activityLoading}
+        error={activityError}
+      />
+    ) : (
+      <PlaylistPanel
+        playlists={playlists}
+        loading={playlistsLoading}
+        error={playlistsError}
+        busy={playlistBusy}
+        isAdmin={isAdmin}
+        onCreate={createPlaylistOnly}
+        onEnqueue={enqueuePlaylist}
+        onDelete={deletePlaylist}
+        onLoadItems={loadItems}
+        onRemoveItem={removeTrackFromPlaylist}
+        onEnqueueTrack={enqueuePlaylistTrack}
+        changeToken={playlistChangeToken}
+      />
+    );
+
   const clockWarning = useMemo(() => {
     if (!calibrated) return null;
     // Offset besar bukan masalah — justru inilah yang dikoreksi. Ditampilkan
@@ -622,7 +696,19 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
       <div ref={playback.hostRef} className="yt-engine-host" aria-hidden />
 
       {/* Header */}
-      <header className="flex flex-none items-center gap-3 border-b border-[var(--color-line)] px-4 py-3">
+      {/*
+        Header dibuat flex-wrap, dan kotak pencarian turun ke barisnya sendiri
+        di ponsel.
+
+        Sebelumnya semuanya dipaksa satu baris dan pembungkus pencarian tidak
+        punya `min-w-0`. Flex item punya `min-width: auto` secara bawaan, dan
+        <input> punya lebar minimum intrinsik yang besar (atribut size bawaan 20
+        karakter, ditambah padding) — sekitar 210 px yang TIDAK akan menyusut.
+        Di ponsel 360 px isinya butuh ~429 px, jadi header meluber dan dua tombol
+        paling kanan (ganti nama dan Pengatur) terdorong ke luar layar sehingga
+        benar-benar tidak bisa ditekan.
+      */}
+      <header className="flex flex-none flex-wrap items-center gap-x-3 gap-y-2 border-b border-[var(--color-line)] px-4 py-3">
         <div className="flex flex-none items-center gap-2">
           <span className="grid h-7 w-7 place-items-center rounded-full bg-[var(--color-accent)] text-sm font-bold text-white">
             ♪
@@ -630,7 +716,15 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
           <h1 className="hidden text-sm font-semibold sm:block">{roomName}</h1>
         </div>
 
-        <div className="relative mx-auto w-full max-w-xl">
+        {/*
+          order-last + w-full di ponsel = pencarian pindah ke baris kedua, jadi
+          tombol-tombol di baris pertama selalu terjangkau. Dari sm ke atas
+          kembali satu baris di tengah seperti sebelumnya.
+
+          `min-w-0` tetap dipasang meski barisnya sudah terpisah: tanpa itu,
+          header akan meluber lagi begitu ada elemen baru ditambahkan di sini.
+        */}
+        <div className="relative order-last min-w-0 w-full sm:order-none sm:mx-auto sm:w-auto sm:max-w-xl sm:flex-1">
           <SearchIcon className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--color-muted)]" />
           <input
             value={query}
@@ -641,19 +735,31 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
         </div>
 
         {/* Nickname bisa diklik untuk ganti nama — dialognya tidak lagi muncul
-            sendiri setiap pemuatan halaman, jadi perlu jalan masuk di sini. */}
+            sendiri setiap pemuatan halaman, jadi perlu jalan masuk di sini.
+
+            Di ponsel hanya namanya; jumlah pendengar dipindah ke panel, karena
+            di header ia hanya memakan ruang yang dibutuhkan tombol. */}
         <button
           type="button"
           onClick={() => setDialogOpen(true)}
           title="Ganti nama"
-          className="flex-none rounded-lg px-2 py-1 text-right text-xs text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"
+          className="ml-auto flex-none rounded-lg px-2 py-1 text-right text-xs text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] sm:ml-0"
         >
-          {nickname && <span className="block font-medium">{nickname}</span>}
-          <span className="block">{participants.length} online</span>
+          {nickname && (
+            <span className="block max-w-[10rem] truncate font-medium">
+              {nickname}
+            </span>
+          )}
+          <span className="hidden sm:block">
+            {participants.length} online
+          </span>
         </button>
 
         {/* Jalan masuk mode pengatur. Disembunyikan bila pembatasan tidak
-            aktif, karena saat itu semua orang sudah punya wewenang penuh. */}
+            aktif, karena saat itu semua orang sudah punya wewenang penuh.
+
+            Label teksnya baru muncul dari sm; di ponsel cukup ikon, supaya
+            baris pertama tidak kembali meluber. */}
         {adminEnabled && (
           <button
             type="button"
@@ -663,13 +769,16 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
                 ? "Keluar dari mode pengatur"
                 : "Masuk sebagai pengatur (perlu PIN)"
             }
-            className={`flex-none rounded-full px-3 py-1.5 text-xs font-medium transition ${
+            className={`flex flex-none items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium transition sm:px-3 ${
               isAdmin
                 ? "bg-[var(--color-accent)] text-white hover:brightness-110"
                 : "bg-[var(--color-surface-2)] text-[var(--color-muted)] hover:text-[var(--color-text)]"
             }`}
           >
-            {isAdmin ? "Pengatur" : "Pengatur?"}
+            <KeyIcon className="h-4 w-4 sm:hidden" />
+            <span className="hidden sm:inline">
+              {isAdmin ? "Pengatur" : "Pengatur?"}
+            </span>
           </button>
         )}
       </header>
@@ -739,74 +848,30 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
 
         <aside
           style={{ width: panelWidth }}
-          className="hidden flex-none flex-col border-l border-[var(--color-line)] md:flex">
-          <div className="flex flex-none gap-1 border-b border-[var(--color-line)] px-3 py-2">
-            <TabButton
-              active={tab === "queue"}
-              onClick={() => setTab("queue")}
-              icon={<QueueIcon className="h-4 w-4" />}
-              label="Antrean"
-            />
-            <TabButton
-              active={tab === "playlists"}
-              onClick={() => setTab("playlists")}
-              icon={<PlaylistIcon className="h-4 w-4" />}
-              label="Playlist"
-            />
-            <TabButton
-              active={tab === "activity"}
-              onClick={() => setTab("activity")}
-              icon={<ActivityIcon className="h-4 w-4" />}
-              label="Aktivitas"
-            />
+          className="hidden flex-none flex-col border-l border-[var(--color-line)] md:flex"
+        >
+          <div className="flex-none border-b border-[var(--color-line)] px-3 py-2">
+            {panelTabs}
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto px-2 py-3">
-            {tab === "queue" ? (
-              loading ? (
-                <p className="px-2 text-sm text-[var(--color-muted)]">
-                  Memuat room...
-                </p>
-              ) : error ? (
-                <p className="px-2 text-sm text-[var(--color-accent)]">
-                  {error}
-                </p>
-              ) : (
-                <Queue
-                  currentItem={currentItem}
-                  upNext={upNext}
-                  history={history}
-                  isAdmin={isAdmin}
-                  canRemove={canRemoveItem}
-                  onRemove={removeItem}
-                  onReorder={reorderQueue}
-                />
-              )
-            ) : tab === "activity" ? (
-              <ActivityPanel
-                entries={activityEntries}
-                loading={activityLoading}
-                error={activityError}
-              />
-            ) : (
-              <PlaylistPanel
-                playlists={playlists}
-                loading={playlistsLoading}
-                error={playlistsError}
-                busy={playlistBusy}
-                isAdmin={isAdmin}
-                onCreate={createPlaylistOnly}
-                onEnqueue={enqueuePlaylist}
-                onDelete={deletePlaylist}
-                onLoadItems={loadItems}
-                onRemoveItem={removeTrackFromPlaylist}
-                onEnqueueTrack={enqueuePlaylistTrack}
-                changeToken={playlistChangeToken}
-              />
-            )}
+            {panelContent}
           </div>
         </aside>
       </div>
+
+      {/*
+        Panel geser untuk ponsel. Memakai `panelTabs` dan `panelContent` yang
+        sama dengan panel samping, jadi isinya tidak mungkin berbeda.
+      */}
+      <MobileSheet
+        open={sheetOpen}
+        onClose={() => setSheetOpen(false)}
+        tabs={panelTabs}
+        subtitle={`${participants.length} pendengar`}
+      >
+        {panelContent}
+      </MobileSheet>
 
       {/*
         Bilah ajakan membuka audio.
@@ -839,6 +904,7 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
         isAdmin={isAdmin}
         playlists={playlists}
         onOpenLyrics={() => setLyricsOpen(true)}
+        onOpenPanel={() => setSheetOpen(true)}
         onTogglePlay={() =>
           void control({ action: isPlaying ? "pause" : "play" })
         }

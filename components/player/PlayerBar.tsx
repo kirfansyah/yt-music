@@ -4,6 +4,7 @@ import { formatDuration } from "@/lib/format";
 import {
   LyricsIcon,
   MutedIcon,
+  QueueIcon,
   NextIcon,
   PauseIcon,
   PlayIcon,
@@ -28,6 +29,13 @@ type Props = {
   playlists: PlaylistWithCount[];
   /** Membuka lirik layar penuh. Terbuka untuk semua, bukan aksi istimewa. */
   onOpenLyrics: () => void;
+  /**
+   * Membuka panel Antrean/Playlist/Aktivitas di ponsel.
+   *
+   * Di bawah breakpoint md panel sampingnya disembunyikan, jadi tanpa tombol
+   * ini ketiga daftar itu tidak bisa dibuka sama sekali dari ponsel.
+   */
+  onOpenPanel: () => void;
   onTogglePlay: () => void;
   onNext: () => void;
   onPrev: () => void;
@@ -62,6 +70,7 @@ export function PlayerBar({
   isAdmin,
   playlists,
   onOpenLyrics,
+  onOpenPanel,
   onTogglePlay,
   onNext,
   onPrev,
@@ -142,7 +151,7 @@ export function PlayerBar({
               type="button"
               onClick={onOpenLyrics}
               title="Lihat lirik"
-              className="hidden flex-none rounded-full p-2 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] sm:block"
+              className="flex-none rounded-full p-2 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"
             >
               <LyricsIcon className="h-4 w-4" />
             </button>
@@ -166,8 +175,12 @@ export function PlayerBar({
         */}
         {!isAdmin && (
           <div className="flex-none text-center text-xs leading-tight text-[var(--color-muted)]">
-            <p>{formatDuration(positionMs)} / {formatDuration(durationMs)}</p>
-            <p className="text-[10px]">kontrol dipegang pengatur</p>
+            <p className="tabular-nums">
+              {formatDuration(positionMs)} / {formatDuration(durationMs)}
+            </p>
+            <p className="hidden text-[10px] sm:block">
+              kontrol dipegang pengatur
+            </p>
           </div>
         )}
 
@@ -204,13 +217,33 @@ export function PlayerBar({
             <NextIcon />
           </button>
 
-          <span className="ml-1 hidden text-xs tabular-nums text-[var(--color-muted)] sm:inline">
+          {/* Terlihat juga di ponsel: tanpa ini tidak ada petunjuk sama sekali
+              sudah sampai mana lagunya. */}
+          <span className="ml-1 text-xs tabular-nums text-[var(--color-muted)]">
             {formatDuration(positionMs)} / {formatDuration(durationMs)}
           </span>
         </div>
 
-        {/* Volume — LOKAL di komputer ini saja */}
-        <div className="flex flex-1 items-center justify-end gap-3">
+        {/*
+          Volume — LOKAL di komputer ini saja.
+
+          `min-w-0` supaya bagian ini bisa menyusut dan tidak mendorong isi lain
+          keluar layar, kesalahan yang sebelumnya terjadi di header.
+        */}
+        <div className="flex min-w-0 flex-1 items-center justify-end gap-2 sm:gap-3">
+          {/*
+            Pembuka panel Antrean/Playlist/Aktivitas. Hanya di bawah md, karena
+            dari md ke atas panel sampingnya sudah selalu terlihat.
+          */}
+          <button
+            type="button"
+            onClick={onOpenPanel}
+            title="Antrean, playlist, aktivitas"
+            className="flex-none rounded-full p-2 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] md:hidden"
+          >
+            <QueueIcon className="h-5 w-5" />
+          </button>
+
           <div className="hidden items-center gap-2 md:flex">
             <button
               type="button"
