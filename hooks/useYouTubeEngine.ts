@@ -70,8 +70,8 @@ export function useYouTubeEngine(options: Options = {}) {
     let cancelled = false;
 
     async function boot() {
-      const host = hostRef.current;
-      if (!host) return;
+      const wrapper = hostRef.current;
+      if (!wrapper) return;
 
       let YT;
       try {
@@ -86,7 +86,37 @@ export function useYouTubeEngine(options: Options = {}) {
       }
       if (cancelled) return;
 
-      const player = new YT.Player(host, {
+      /*
+       * Node yang dioper ke YT.Player dibuat secara IMPERATIF, bukan dirender
+       * React.
+       *
+       * YouTube IFrame API MENGGANTI elemen yang diberikan dengan <iframe>,
+       * bukan mengisinya — terbukti dengan pengukuran: div-nya hilang dan
+       * iframe-nya mewarisi class div tersebut.
+       *
+       * Sebelumnya div yang dirender React dioper langsung ke sini. Akibatnya
+       * React tetap memegang node yang sudah lenyap sebagai titik acuan
+       * penyisipan, dan setiap dialog yang dibuka sesudahnya melempar
+       *
+       *   NotFoundError: Failed to execute 'insertBefore' on 'Node'
+       *
+       * sehingga tombol "Pengatur?" dan tampilan lirik sama-sama tidak bisa
+       * dibuka.
+       *
+       * Membungkusnya dengan div yang dirender React pun tidak cukup: React
+       * tetap menyimpan fiber untuk anak itu dan akan memanggil
+       * removeChild() pada node yang sudah tidak ada saat unmount atau hot
+       * reload — error yang sama, hanya berpindah tempat. Karena dibuat dengan
+       * createElement, React tidak punya fiber untuknya sama sekali, jadi
+       * YouTube bebas menggantinya.
+       *
+       * `wrapper` sendiri tetap milik React dan tidak pernah diganti, jadi ia
+       * menjadi titik acuan yang sah bagi sibling mana pun.
+       */
+      const mount = document.createElement("div");
+      wrapper.replaceChildren(mount);
+
+      const player = new YT.Player(mount, {
         playerVars: {
           autoplay: 0,
           controls: 0,
@@ -160,6 +190,16 @@ export function useYouTubeEngine(options: Options = {}) {
       } catch {
         // Player bisa sudah dibongkar lebih dulu saat hot reload.
       }
+
+      // Kosongkan pembungkus setelah destroy, supaya hot reload tidak
+      // meninggalkan iframe yatim di dalamnya. Aman dilakukan React tidak
+      // mengelola isi pembungkus ini.
+      try {
+        hostRef.current?.replaceChildren();
+      } catch {
+        // Pembungkusnya bisa sudah dilepas React lebih dulu.
+      }
+
       playerRef.current = null;
       loadedVideoRef.current = null;
     };

@@ -11,7 +11,8 @@
     "test": "tsc -p tsconfig.test.json && node --test \".test-build/tests/*.test.js\"",
     "db:check": "bash scripts/check-migration.sh",
     "clean": "node -e \"require('node:fs').rmSync('.next',{recursive:true,force:true});console.log('.next dihapus')\"",
-    "dev:clean": "npm run clean && next dev"
+    "dev:clean": "npm run clean && next dev",
+    "check:browser": "node scripts/check-browser.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.47.10",

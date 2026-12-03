@@ -318,7 +318,17 @@ langkah**, bukan tiga puluh.
 npm test         # 81 unit test: sinkronisasi, antrean, wewenang, lirik, PIN
 npm run build    # produksi + typecheck
 npm run db:check # validasi migration terhadap Postgres sungguhan (butuh Docker)
+npm run check:browser  # perilaku di browser sungguhan (butuh Chrome + dev server)
 ```
+
+`npm run check:browser` ada karena satu kelas bug tidak mungkin tertangkap
+`tsc`, `eslint`, maupun unit test: pustaka pihak ketiga yang memutasi DOM saat
+runtime. YouTube IFrame API **mengganti** elemen host yang dioper ke
+`new YT.Player(el)` dengan `<iframe>`; kalau elemen itu dirender React, React
+tetap memegangnya sebagai titik acuan dan melempar
+`NotFoundError: insertBefore` begitu ada dialog dibuka. Itu pernah lolos ke
+commit dengan semua pemeriksaan hijau. Skrip ini menjalankan Chrome headless
+lewat CDP dan menegaskan hal yang hanya terlihat saat benar-benar dijalankan.
 
 Unit test mencakup hal yang tidak mungkin diperiksa dengan mata di browser —
 termasuk pembuktian bahwa dua PC dengan selisih jam 30 detik menghitung posisi

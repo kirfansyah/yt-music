@@ -1,0 +1,278 @@
+/**
+ * Pemeriksaan perilaku di browser sungguhan, lewat Chrome DevTools Protocol.
+ *
+ * KENAPA INI PERLU ADA
+ *
+ * Sebuah bug pernah lolos ke commit meski `tsc`, `eslint`, dan seluruh unit
+ * test hijau: YouTube IFrame API MENGGANTI elemen host yang dioper ke
+ * `new YT.Player(el)` dengan `<iframe>`. Kalau elemen itu dirender React, React
+ * tetap memegangnya sebagai titik acuan penyisipan, lalu melempar
+ *
+ *   NotFoundError: Failed to execute 'insertBefore' on 'Node'
+ *
+ * begitu ada dialog dibuka. Akibatnya tombol "Pengatur?" dan tampilan lirik
+ * sama-sama tidak bisa dibuka.
+ *
+ * Tidak ada pemeriksaan statis yang bisa menangkap itu: penyebabnya pustaka
+ * pihak ketiga yang memutasi DOM saat runtime. Jadi pemeriksaannya harus
+ * benar-benar menjalankan browser.
+ *
+ * Tanpa dependensi npm baru: memakai Chrome yang sudah terpasang dan
+ * `WebSocket` bawaan Node 24. Pola yang sama dengan `npm run db:check` yang
+ * memakai Docker.
+ *
+ * Pemakaian:  npm run check:browser        (dev server harus sudah jalan)
+ */
+
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+
+const CHROME_CANDIDATES = [
+  "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+];
+
+const PORT = 9412;
+
+/**
+ * `localhost`, BUKAN `127.0.0.1`.
+ *
+ * Lewat 127.0.0.1 handshake WebSocket HMR milik dev server gagal, dan halaman
+ * berhenti di kerangka SSR tanpa pernah terhidrasi — sehingga pemeriksaan ini
+ * akan mengukur halaman yang JavaScript-nya tidak jalan dan hasilnya menyesatkan.
+ */
+const BASE = process.env.CHECK_URL || "http://localhost:3000";
+const URL = `${BASE}/room/kantor`;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const chromePath = CHROME_CANDIDATES.find((p) => existsSync(p));
+if (!chromePath) {
+  console.error("Chrome/Edge tidak ditemukan. Lewati pemeriksaan ini.");
+  process.exit(1);
+}
+
+let ws;
+let nextId = 1;
+const pending = new Map();
+const consoleErrors = [];
+
+function send(method, params = {}, sessionId) {
+  const id = nextId++;
+  ws.send(JSON.stringify({ id, method, params, sessionId }));
+  return new Promise((res, rej) => pending.set(id, { res, rej }));
+}
+
+const failures = [];
+function check(ok, label, detail = "") {
+  console.log(`  ${ok ? "ok  " : "GAGAL"} ${label}${detail ? " — " + detail : ""}`);
+  if (!ok) failures.push(label);
+}
+
+const chrome = spawn(
+  chromePath,
+  [
+    `--remote-debugging-port=${PORT}`,
+    "--headless=new",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-gpu",
+    // Supaya player benar-benar mulai memuat dan menggantikan node host.
+    "--autoplay-policy=no-user-gesture-required",
+    `--user-data-dir=${(process.env.TEMP || "/tmp")}/yt-music-check-${Date.now()}`,
+    "about:blank",
+  ],
+  { stdio: "ignore" },
+);
+
+try {
+  // Pastikan dev server hidup sebelum menyalakan browser.
+  try {
+    const ping = await fetch(`${BASE}/api/time`);
+    if (!ping.ok) throw new Error(`HTTP ${ping.status}`);
+  } catch (error) {
+    console.error(
+      `Dev server tidak merespons di ${BASE} (${error.message}). ` +
+        "Jalankan `npm run dev` lebih dulu.",
+    );
+    process.exit(1);
+  }
+
+  let wsUrl;
+  for (let i = 0; i < 60; i += 1) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${PORT}/json/version`);
+      wsUrl = (await res.json()).webSocketDebuggerUrl;
+      break;
+    } catch {
+      await sleep(250);
+    }
+  }
+  if (!wsUrl) throw new Error("Chrome tidak merespons di port debug");
+
+  ws = new WebSocket(wsUrl);
+  await new Promise((res, rej) => {
+    ws.onopen = res;
+    ws.onerror = rej;
+  });
+
+  ws.onmessage = (event) => {
+    const msg = JSON.parse(event.data);
+
+    if (msg.id && pending.has(msg.id)) {
+      const { res, rej } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) rej(new Error(JSON.stringify(msg.error)));
+      else res(msg.result);
+      return;
+    }
+
+    if (msg.method === "Runtime.exceptionThrown") {
+      const d = msg.params.exceptionDetails;
+      consoleErrors.push(d.exception?.description ?? d.text ?? "");
+    }
+    if (msg.method === "Runtime.consoleAPICalled" && msg.params.type === "error") {
+      consoleErrors.push(
+        (msg.params.args || [])
+          .map((a) => a.value ?? a.description ?? a.type)
+          .join(" "),
+      );
+    }
+  };
+
+  const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+  const { sessionId } = await send("Target.attachToTarget", {
+    targetId,
+    flatten: true,
+  });
+  await send("Page.enable", {}, sessionId);
+  await send("Runtime.enable", {}, sessionId);
+  await send(
+    "Emulation.setDeviceMetricsOverride",
+    { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false },
+    sessionId,
+  );
+
+  async function run(expression) {
+    const out = await send(
+      "Runtime.evaluate",
+      { expression, returnByValue: true, awaitPromise: true },
+      sessionId,
+    );
+    if (out.exceptionDetails) {
+      throw new Error(out.exceptionDetails.text + " :: " + expression);
+    }
+    return out.result.value;
+  }
+
+  console.log("==> Memuat room dan melewati dialog Gabung");
+  await send("Page.navigate", { url: URL }, sessionId);
+  await sleep(2500);
+  await run(`localStorage.setItem('musik-kantor:nickname','PemeriksaOtomatis')`);
+  await send("Page.reload", {}, sessionId);
+
+  // Beri waktu IFrame API dimuat dan player dipasang.
+  await sleep(9000);
+
+  console.log("\n==> [1/4] Host player tidak boleh menggantikan node React");
+  const dom = await run(`(() => {
+    const wrapper = document.querySelector('div.yt-engine-host');
+    const frame = [...document.querySelectorAll('iframe')]
+      .find(f => (f.src || '').includes('youtube.com'));
+    return {
+      wrapperAda: Boolean(wrapper),
+      frameAda: Boolean(frame),
+      frameDiDalamWrapper: Boolean(wrapper && frame && wrapper.contains(frame)),
+      frameClass: frame ? (frame.className || '(tanpa class)') : null,
+    };
+  })()`);
+
+  check(
+    dom.wrapperAda,
+    "div.yt-engine-host masih ada setelah player memuat",
+    dom.wrapperAda ? "" : "node-nya diganti YouTube — ini akar bug insertBefore",
+  );
+  check(dom.frameAda, "iframe YouTube terpasang");
+  check(
+    dom.frameDiDalamWrapper,
+    "iframe berada DI DALAM pembungkus, bukan menggantikannya",
+    dom.frameAda && !dom.frameDiDalamWrapper
+      ? `iframe class="${dom.frameClass}"`
+      : "",
+  );
+
+  console.log("\n==> [2/4] Dialog pengatur harus bisa dibuka");
+  consoleErrors.length = 0;
+  const adminClicked = await run(
+    `(() => {
+      const b = document.querySelector('[title^="Masuk sebagai pengatur"], [title^="Keluar dari mode"]');
+      if (!b) return 'absen';
+      b.click();
+      return 'diklik';
+    })()`,
+  );
+
+  if (adminClicked === "absen") {
+    console.log(
+      "  lewati  tombol pengatur tidak dirender (PIN belum diset di server)",
+    );
+  } else {
+    await sleep(1200);
+    const open = await run(`Boolean(document.querySelector('#admin-pin'))`);
+    check(open, "klik tombol pengatur membuka dialog PIN");
+    await run(
+      `(() => { const b = document.querySelector('[title="Tutup"]'); if (b) b.click(); })()`,
+    );
+    await sleep(600);
+  }
+
+  console.log("\n==> [3/4] Lirik harus bisa dibuka");
+  const lyricsClicked = await run(
+    `(() => {
+      const b = document.querySelector('[title="Lihat lirik"]');
+      if (!b) return 'absen';
+      b.click();
+      return 'diklik';
+    })()`,
+  );
+
+  if (lyricsClicked === "absen") {
+    console.log("  lewati  tombol lirik tidak dirender (tidak ada lagu aktif)");
+  } else {
+    await sleep(1500);
+    const open = await run(
+      `Boolean(document.querySelector('[title="Tutup lirik (Esc)"]'))`,
+    );
+    check(open, "klik tombol lirik membuka tampilan lirik");
+  }
+
+  console.log("\n==> [4/4] Tidak ada NotFoundError / insertBefore di konsol");
+  const relevant = consoleErrors.filter((e) =>
+    /insertBefore|NotFoundError|removeChild/i.test(String(e)),
+  );
+  check(
+    relevant.length === 0,
+    "konsol bersih dari error manipulasi DOM",
+    relevant.length ? String(relevant[0]).split("\n")[0].slice(0, 140) : "",
+  );
+} catch (error) {
+  console.error("\nGAGAL menjalankan pemeriksaan:", error.message);
+  process.exitCode = 1;
+} finally {
+  try {
+    ws?.close();
+  } catch {}
+  chrome.kill();
+}
+
+console.log("");
+if (failures.length > 0) {
+  console.error(`PEMERIKSAAN BROWSER GAGAL (${failures.length}):`);
+  for (const f of failures) console.error("  - " + f);
+  process.exitCode = 1;
+} else if (process.exitCode !== 1) {
+  console.log("SEMUA PEMERIKSAAN BROWSER LULUS");
+}

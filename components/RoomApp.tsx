@@ -692,7 +692,15 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
         />
       )}
 
-      {/* Host hidden player. Harus tetap terpasang di DOM selama aplikasi hidup. */}
+      {/*
+        Pembungkus hidden player. Harus tetap terpasang selama aplikasi hidup.
+
+        Hanya PEMBUNGKUS ini yang dikelola React. Node yang sebenarnya dioper ke
+        YT.Player dibuat secara imperatif di dalamnya (lihat useYouTubeEngine),
+        karena YouTube MENGGANTI node itu dengan <iframe> — dan node React yang
+        diganti akan membuat setiap penyisipan sibling melempar
+        NotFoundError: insertBefore.
+      */}
       <div ref={playback.hostRef} className="yt-engine-host" aria-hidden />
 
       {/* Header */}
