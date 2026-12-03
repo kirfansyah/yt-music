@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createPlaylist } from "@/lib/playlists";
 import { ensureRoom } from "@/lib/room";
 import { errorResponse, readJson, sanitizeNickname } from "@/lib/api-helpers";
-import { requireAdmin } from "@/lib/auth";
+import { isAdminRequest } from "@/lib/auth";
 import { logActivity } from "@/lib/activity";
 
 export const runtime = "nodejs";
@@ -10,11 +10,18 @@ export const dynamic = "force-dynamic";
 
 type Body = { roomId?: string; name?: string; nickname?: string };
 
-/** POST — membuat playlist baru di sebuah room. */
+/**
+ * POST — membuat playlist baru di sebuah room.
+ *
+ * TERBUKA UNTUK SEMUA ORANG. Dulu hanya pengatur, dan itu membuat playlist
+ * praktis tidak berguna bagi orang lain: mereka bisa melihatnya tapi tidak bisa
+ * menyusun apa pun sendiri.
+ *
+ * Yang tetap dikunci hanyalah hal yang menyela pemutaran bersama — op playNow
+ * dan playTrackNow di route [playlistId]. Menyusun koleksi lagu tidak mengganggu
+ * siapa pun; memotong lagu yang sedang didengar satu ruangan iya.
+ */
 export async function POST(request: Request) {
-  const denied = await requireAdmin();
-  if (denied) return denied;
-
   const body = await readJson<Body>(request);
 
   const roomId = body?.roomId?.trim();
@@ -36,7 +43,7 @@ export async function POST(request: Request) {
     );
     logActivity(roomId, {
       actor: sanitizeNickname(body?.nickname),
-      isAdmin: true,
+      isAdmin: await isAdminRequest(roomId),
       action: "playlist_create",
       detail: name,
     });

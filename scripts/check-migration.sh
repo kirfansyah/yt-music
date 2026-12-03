@@ -17,6 +17,8 @@
 #   5. anon TIDAK BISA membaca app_settings (tabel berisi PIN pengatur)
 #   6. top_played_tracks mengurutkan hasilnya dengan benar dan bisa dipanggil
 #      anon
+#   7. PIN global lama BENAR-BENAR berpindah ke PIN room bawaan, dan tidak ada
+#      kolom di `rooms` yang bisa menampung PIN
 #
 # Butuh Docker. Pemakaian: npm run db:check
 
@@ -71,13 +73,13 @@ run_migration() {
   echo "$out" | grep -vi "notice:\|skipping" | sed 's/^/    /' || true
 }
 
-echo "==> [1/6] Migration di database kosong"
+echo "==> [1/7] Migration di database kosong"
 run_migration "migration gagal di database kosong"
 
-echo "==> [2/6] Migration dijalankan ulang (uji idempoten)"
+echo "==> [2/7] Migration dijalankan ulang (uji idempoten)"
 run_migration "migration tidak idempoten — gagal saat dijalankan kedua kali"
 
-echo "==> [3/6] Memeriksa hak akses"
+echo "==> [3/7] Memeriksa hak akses"
 GRANTS=$(psql_run -tAc "
   select grantee || '=' || string_agg(distinct privilege_type, ',' order by privilege_type)
   from information_schema.role_table_grants
@@ -95,7 +97,7 @@ if ! echo "$GRANTS" | grep -qx "service_role=DELETE,INSERT,SELECT,UPDATE"; then
   exit 1
 fi
 
-echo "==> [4/6] Memastikan anon ditolak saat menulis"
+echo "==> [4/7] Memastikan anon ditolak saat menulis"
 DENIED=$(psql_run -tAc "
   set role anon;
   insert into queue_items (room_id, video_id, title, duration_ms, sort_order)
@@ -107,7 +109,7 @@ if ! echo "$DENIED" | grep -qi "permission denied"; then
 fi
 echo "    anon ditolak sesuai harapan"
 
-echo "==> [5/6] Memastikan anon TIDAK BISA membaca PIN pengatur"
+echo "==> [5/7] Memastikan anon TIDAK BISA membaca PIN pengatur"
 
 # Asersi ini berdiri sendiri, TIDAK bisa digantikan oleh pemeriksaan [3/5].
 #
@@ -152,7 +154,7 @@ if ! psql_run -tAc "
 fi
 echo "    service_role tetap bisa membacanya"
 
-echo "==> [6/6] Memeriksa fungsi top_played_tracks"
+echo "==> [6/7] Memeriksa fungsi top_played_tracks"
 
 # Agregat ini dihitung di database, jadi `npm test` tidak bisa menyentuhnya
 # sama sekali. Yang diuji di sini bukan apakah fungsinya ADA, melainkan apakah
@@ -225,6 +227,88 @@ if [ "$(echo "$LEAK" | tr -d '[:space:]')" != "0" ]; then
   exit 1
 fi
 echo "    hasilnya tidak bocor antar room"
+
+echo "==> [7/7] Memeriksa perpindahan PIN dan keamanan kolom rooms"
+
+# -------------------------------------------------------------------
+# 7a. PIN global lama harus berpindah ke `admin_pin:kantor`
+#
+# Ini kegagalan yang paling mahal dan paling tidak kelihatan di seluruh
+# perubahan ini. Kalau perpindahannya tidak jalan, getRoomPin('kantor') tidak
+# menemukan PIN, menyimpulkan room itu "belum punya PIN", dan PEMBATASAN MATI —
+# semua orang jadi pengatur tanpa satu pun pesan kesalahan.
+#
+# Diuji dengan menanam PIN pada baris LAMA, menjalankan ulang migration, lalu
+# memastikan nilainya muncul di kunci BARU.
+# -------------------------------------------------------------------
+psql_run -v ON_ERROR_STOP=1 -q >/dev/null <<'SQL'
+update app_settings set value = 'PIN-LAMA-4321' where key = 'admin_pin';
+delete from app_settings where key = 'admin_pin:kantor';
+update rooms set has_pin = false where id = 'kantor';
+SQL
+
+# Memakai run_migration, bukan psql langsung: fungsi itu MENANGKAP status keluar
+# psql. Menyalurkan keluarannya ke /dev/null akan membuat migration yang gagal
+# di tengah jalan tidak terlihat sama sekali, dan asersi di bawahnya lalu
+# menguji keadaan yang tidak pernah terbentuk.
+run_migration "migration gagal saat menguji perpindahan PIN"
+
+PINDAH=$(psql_run -tAc "
+  select coalesce(value, '(kosong)') from app_settings where key = 'admin_pin:kantor';")
+
+if [ "$(echo "$PINDAH" | tr -d '[:space:]')" != "PIN-LAMA-4321" ]; then
+  echo "GAGAL: PIN lama tidak berpindah ke admin_pin:kantor." >&2
+  echo "       Didapat: $PINDAH" >&2
+  echo "       Akibatnya pembatasan di room kantor MATI diam-diam setelah" >&2
+  echo "       deploy, dan semua orang jadi pengatur." >&2
+  exit 1
+fi
+echo "    PIN global lama berpindah ke admin_pin:kantor"
+
+# Penanda gembok harus ikut menyala, kalau tidak daftar room berbohong.
+GEMBOK=$(psql_run -tAc "select has_pin from rooms where id = 'kantor';")
+if [ "$(echo "$GEMBOK" | tr -d '[:space:]')" != "t" ]; then
+  echo "GAGAL: has_pin room kantor tidak menyala setelah PIN berpindah." >&2
+  exit 1
+fi
+echo "    penanda has_pin ikut diselaraskan"
+
+# Perpindahan tidak boleh MENIMPA PIN room yang sudah diatur sendiri.
+psql_run -v ON_ERROR_STOP=1 -q >/dev/null <<'SQL'
+update app_settings set value = 'PIN-SENDIRI-9999' where key = 'admin_pin:kantor';
+SQL
+run_migration "migration gagal saat menguji penimpaan PIN"
+
+TIMPA=$(psql_run -tAc "select value from app_settings where key = 'admin_pin:kantor';")
+if [ "$(echo "$TIMPA" | tr -d '[:space:]')" != "PIN-SENDIRI-9999" ]; then
+  echo "GAGAL: menjalankan ulang migration menimpa PIN room yang sudah diatur." >&2
+  echo "       Didapat: $TIMPA" >&2
+  exit 1
+fi
+echo "    menjalankan ulang tidak menimpa PIN yang sudah diatur"
+
+# -------------------------------------------------------------------
+# 7b. Tidak boleh ada kolom penampung PIN di `rooms`
+#
+# `rooms` bisa dibaca anon, jadi kolom apa pun di sana praktis publik. Asersi
+# ini menjaga agar PIN tidak pernah "dipindahkan ke tempat yang lebih praktis"
+# oleh perubahan di kemudian hari. has_pin boleh ada, tapi HARUS boolean —
+# boolean tidak bisa menampung PIN.
+# -------------------------------------------------------------------
+KOLOM_PIN=$(psql_run -tAc "
+  select coalesce(string_agg(column_name || ':' || data_type, ','), '')
+  from information_schema.columns
+  where table_schema = 'public' and table_name = 'rooms'
+    and column_name like '%pin%'
+    and data_type <> 'boolean';")
+
+if [ -n "$(echo "$KOLOM_PIN" | tr -d '[:space:]')" ]; then
+  echo "GAGAL: rooms punya kolom [$KOLOM_PIN] yang bisa menampung PIN." >&2
+  echo "       Tabel itu bisa dibaca anon, jadi isinya praktis publik." >&2
+  echo "       PIN harus tetap di app_settings (service_role-only)." >&2
+  exit 1
+fi
+echo "    rooms tidak punya kolom penampung PIN"
 
 echo
 echo "SEMUA PEMERIKSAAN MIGRATION LULUS"

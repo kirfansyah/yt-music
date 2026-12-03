@@ -39,13 +39,17 @@ const logIfRoom = (
  *
  * Penjagaannya PER-OPERASI, bukan satu untuk seluruh route:
  *
- *   addTrack / removeTrack  -> pengatur (mengubah isi koleksi bersama)
- *   playTrackNow / playNow  -> pengatur (menyela lagu yang sedang diputar)
+ *   addTrack / removeTrack  -> SEMUA ORANG (menyusun koleksi lagu)
  *   enqueue                 -> SEMUA ORANG
+ *   playTrackNow / playNow  -> pengatur ROOM ITU (menyela yang sedang diputar)
  *
- * `enqueue` dibiarkan terbuka karena hasilnya adalah menambah lagu ke antrean,
- * dan itu tepat satu-satunya hal yang memang boleh dilakukan semua orang.
- * Menguncinya akan membuat playlist tidak ada gunanya bagi non-pengatur.
+ * Garis pemisahnya bukan "mengubah data bersama" melainkan "mengganggu orang
+ * lain saat itu juga". Menyusun playlist tidak mengganggu siapa pun dan bisa
+ * dibereskan kapan saja; memotong lagu yang sedang didengar satu ruangan tidak
+ * bisa dibatalkan dan langsung terdengar semua orang.
+ *
+ * Perhatikan `requireAdmin` sekarang menerima roomId: wewenang pengatur berlaku
+ * per room, jadi pengatur room lain tidak ikut berwenang di sini.
  */
 export async function POST(request: Request, { params }: Params) {
   const { playlistId } = await params;
@@ -54,9 +58,6 @@ export async function POST(request: Request, { params }: Params) {
   try {
     switch (body?.op) {
       case "addTrack": {
-        const denied = await requireAdmin();
-        if (denied) return denied;
-
         const track = body.track;
         if (!track?.videoId || !track.title) {
           return NextResponse.json(
@@ -75,7 +76,7 @@ export async function POST(request: Request, { params }: Params) {
 
         logIfRoom(body.roomId, {
           actor: sanitizeNickname(body.nickname),
-          isAdmin: true,
+          isAdmin: body.roomId ? await isAdminRequest(body.roomId) : false,
           action: "playlist_add_track",
           detail: track.title,
         });
@@ -84,9 +85,6 @@ export async function POST(request: Request, { params }: Params) {
       }
 
       case "removeTrack": {
-        const denied = await requireAdmin();
-        if (denied) return denied;
-
         if (!body.itemId) {
           return NextResponse.json(
             { error: "Field itemId wajib ada." },
@@ -97,7 +95,7 @@ export async function POST(request: Request, { params }: Params) {
 
         logIfRoom(body.roomId, {
           actor: sanitizeNickname(body.nickname),
-          isAdmin: true,
+          isAdmin: body.roomId ? await isAdminRequest(body.roomId) : false,
           action: "playlist_remove_track",
         });
 
@@ -125,7 +123,7 @@ export async function POST(request: Request, { params }: Params) {
         );
         logActivity(body.roomId, {
           actor: sanitizeNickname(body.nickname),
-          isAdmin: await isAdminRequest(),
+          isAdmin: await isAdminRequest(body.roomId),
           action: "playlist_enqueue",
           detail: `${added} lagu`,
         });
@@ -141,15 +139,17 @@ export async function POST(request: Request, { params }: Params) {
        * langsung.
        */
       case "playTrackNow": {
-        const denied = await requireAdmin();
-        if (denied) return denied;
-
         if (!body.roomId || !body.itemId) {
           return NextResponse.json(
             { error: "Field roomId dan itemId wajib ada." },
             { status: 400 },
           );
         }
+
+        // Penjagaan SETELAH roomId diketahui: wewenang pengatur berlaku per
+        // room, jadi tidak ada cara memeriksanya tanpa tahu room mana.
+        const denied = await requireAdmin(body.roomId);
+        if (denied) return denied;
 
         const clientId =
           request.headers.get(CLIENT_ID_HEADER)?.trim().slice(0, 64) || null;
@@ -172,15 +172,15 @@ export async function POST(request: Request, { params }: Params) {
       }
 
       case "playNow": {
-        const denied = await requireAdmin();
-        if (denied) return denied;
-
         if (!body.roomId) {
           return NextResponse.json(
             { error: "Field roomId wajib ada." },
             { status: 400 },
           );
         }
+
+        const denied = await requireAdmin(body.roomId);
+        if (denied) return denied;
 
         const clientId =
           request.headers.get(CLIENT_ID_HEADER)?.trim().slice(0, 64) || null;
@@ -213,11 +213,18 @@ export async function POST(request: Request, { params }: Params) {
   }
 }
 
-/** DELETE — menghapus playlist beserta isinya. Hanya pengatur. */
+/**
+ * DELETE — menghapus playlist beserta isinya.
+ *
+ * TERBUKA UNTUK SEMUA ORANG, sesuai permintaan.
+ *
+ * Konsekuensinya nyata dan tidak bisa dibatalkan: satu klik menghapus playlist
+ * yang mungkin disusun orang lain berminggu-minggu. Karena itu klien memasang
+ * dialog konfirmasi sebelum memanggil endpoint ini (lihat ConfirmDialog di
+ * PlaylistPanel). Dialog itu mencegah kekeliruan, BUKAN pembatasan wewenang —
+ * siapa pun yang memanggil endpoint ini langsung tetap diizinkan.
+ */
 export async function DELETE(_request: Request, { params }: Params) {
-  const denied = await requireAdmin();
-  if (denied) return denied;
-
   const { playlistId } = await params;
 
   try {

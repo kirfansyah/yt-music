@@ -34,10 +34,12 @@ export function AdminPinDialog({ roomId, nickname, onClose }: Props) {
     setError(null);
 
     try {
-      const res = await fetch("/api/admin/session", {
+      // Room ada di PATH, bukan di body: wewenang pengatur berlaku per room,
+      // jadi tidak ada cara memanggil ini tanpa menyebut room mana.
+      const res = await fetch(`/api/room/${roomId}/admin`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pin: trimmed, roomId, nickname }),
+        body: JSON.stringify({ pin: trimmed, nickname }),
       });
 
       if (!res.ok) {

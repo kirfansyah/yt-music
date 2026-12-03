@@ -1,10 +1,11 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { checkToken, createToken, safeEqual } from "./admin-token";
-import { getAdminPin } from "./admin-pin";
+import { getRoomPin } from "./admin-pin";
+import { isValidRoomId } from "./room-id";
 
 /**
- * Wewenang "pengatur" (admin).
+ * Wewenang "pengatur" (admin) — SATU PENGATUR PER ROOM.
  *
  * Kenapa berbasis PIN, bukan nama:
  *
@@ -15,83 +16,133 @@ import { getAdminPin } from "./admin-pin";
  * adalah PIN, dan buktinya disimpan sebagai cookie HttpOnly yang diperiksa di
  * server pada setiap endpoint istimewa.
  *
- * PIN-nya sendiri tersimpan di tabel `app_settings` (lihat lib/admin-pin.ts),
- * jadi bisa diganti dari dashboard Supabase tanpa redeploy.
+ * Kenapa SEMUA fungsi di sini menerima `roomId`:
  *
- * Token sesinya terverifikasi sendiri (HMAC + waktu kedaluwarsa), jadi tidak
- * perlu tabel sesi: tidak ada tambahan beban database dan tidak ada yang perlu
- * dibersihkan berkala.
+ * Wewenang pengatur berlaku untuk satu room saja. Fungsi tanpa parameter room
+ * akan membuat "pengatur" menjadi status global lagi, dan satu kelalaian di
+ * satu endpoint sudah cukup untuk membuat pengatur room mana pun bisa mengatur
+ * room orang lain. Karena itu room-nya wajib disebut, bukan diambil dari
+ * konteks.
+ *
+ * PIN-nya sendiri tersimpan per room di `app_settings` (lihat lib/admin-pin.ts).
+ *
+ * Token sesinya terverifikasi sendiri (HMAC + waktu kedaluwarsa + id room), jadi
+ * tidak perlu tabel sesi: tidak ada tambahan beban database dan tidak ada yang
+ * perlu dibersihkan berkala.
  */
 
-export const ADMIN_COOKIE = "mk_admin";
+/** Awalan nama cookie sesi pengatur. */
+export const ADMIN_COOKIE_PREFIX = "mk_admin_";
 
 /**
- * Apakah pembatasan sedang aktif.
+ * Nama cookie sesi pengatur untuk sebuah room.
  *
- * Bila PIN belum diset — baik di `app_settings` maupun di env — pembatasan MATI
- * dan semua orang dianggap pengatur. Ini pilihan yang sengaja diambil: kalau
- * gagal ke arah terkunci, deploy baru akan menghasilkan aplikasi yang tidak
- * bisa memutar apa pun sama sekali. Gagal ke arah terbuka jauh lebih mudah
- * disadari dan diperbaiki.
+ * Satu cookie per room, supaya seseorang bisa menjadi pengatur di beberapa room
+ * sekaligus tanpa saling menimpa.
+ *
+ * Melempar untuk id yang tidak sah, dan itu disengaja. Nama cookie tidak boleh
+ * mengandung spasi, `;`, `,`, atau `=`; id mentah dari URL yang masuk ke sini
+ * akan menghasilkan header Set-Cookie yang rusak. Gagal keras di sini jauh
+ * lebih baik daripada cookie yang diam-diam tidak pernah tersimpan.
  */
-export async function adminEnabled(): Promise<boolean> {
-  return (await getAdminPin()) !== null;
+export function adminCookieName(roomId: string): string {
+  if (!isValidRoomId(roomId)) {
+    throw new Error(`Id room tidak sah untuk nama cookie: ${roomId}`);
+  }
+  return `${ADMIN_COOKIE_PREFIX}${roomId}`;
 }
 
-export async function verifyPin(pin: unknown): Promise<boolean> {
-  const secret = await getAdminPin();
+/**
+ * Apakah pembatasan sedang aktif untuk sebuah room.
+ *
+ * Bila room itu belum punya PIN, pembatasan MATI untuk room tersebut dan semua
+ * orang di dalamnya dianggap pengatur. Ini pilihan yang sengaja diambil: kalau
+ * gagal ke arah terkunci, room yang baru dibuat tidak akan bisa memutar apa pun
+ * sama sekali. Gagal ke arah terbuka jauh lebih mudah disadari dan diperbaiki.
+ *
+ * Sejak pembuatan room meminta PIN di formnya, room baru praktis selalu punya
+ * PIN; yang terbuka hanya room lama dari sebelum perubahan ini.
+ */
+export async function adminEnabled(roomId: string): Promise<boolean> {
+  return (await getRoomPin(roomId)) !== null;
+}
+
+export async function verifyPin(
+  roomId: string,
+  pin: unknown,
+): Promise<boolean> {
+  const secret = await getRoomPin(roomId);
   if (!secret) return false;
   if (typeof pin !== "string" || pin.length === 0) return false;
   return safeEqual(pin, secret);
 }
 
 /**
- * Membuat nilai cookie sesi pengatur.
+ * Membuat nilai cookie sesi pengatur untuk sebuah room.
  *
- * Ditandatangani dengan PIN sebagai kunci — ini disengaja. Begitu PIN diganti,
- * semua sesi pengatur yang lama otomatis tidak sah lagi, tanpa perlu tabel
- * sesi. Jadi kalau PIN bocor, menggantinya sekaligus mengeluarkan semua orang.
+ * Ditandatangani dengan PIN room itu sebagai kunci, dan id room ikut masuk ke
+ * dalam pesannya — lihat lib/admin-token.ts untuk alasan lengkapnya. Begitu PIN
+ * diganti, semua sesi pengatur lama room itu otomatis tidak sah lagi, tanpa
+ * perlu tabel sesi. Jadi kalau PIN bocor, menggantinya sekaligus mengeluarkan
+ * semua orang dari room tersebut.
  */
-export async function issueToken(): Promise<{
+export async function issueToken(roomId: string): Promise<{
   value: string;
   maxAgeSeconds: number;
 } | null> {
-  const secret = await getAdminPin();
+  const secret = await getRoomPin(roomId);
   if (!secret) return null;
-  return createToken(secret);
+  return createToken(secret, roomId);
 }
 
-export async function verifyToken(value: unknown): Promise<boolean> {
-  const secret = await getAdminPin();
+export async function verifyToken(
+  roomId: string,
+  value: unknown,
+): Promise<boolean> {
+  const secret = await getRoomPin(roomId);
   if (!secret) return false;
-  return checkToken(secret, value);
+  return checkToken(secret, roomId, value);
 }
 
-/** Apakah permintaan ini datang dari pengatur. */
-export async function isAdminRequest(): Promise<boolean> {
-  // Pembatasan mati = semua orang pengatur.
-  if (!(await adminEnabled())) return true;
+/** Apakah permintaan ini datang dari pengatur room tersebut. */
+export async function isAdminRequest(roomId: string): Promise<boolean> {
+  // Id yang tidak sah tidak pernah memberi wewenang. Diperiksa sebelum
+  // adminCookieName supaya fungsi ini tidak melempar ke pemanggilnya.
+  if (!isValidRoomId(roomId)) return false;
+
+  // Room tanpa PIN = semua orang di room itu pengatur.
+  if (!(await adminEnabled(roomId))) return true;
 
   const store = await cookies();
-  return verifyToken(store.get(ADMIN_COOKIE)?.value);
+  return verifyToken(roomId, store.get(adminCookieName(roomId))?.value);
 }
 
 /**
  * Penjagaan untuk route handler.
  *
- * Mengembalikan respons 403 bila bukan pengatur, atau `null` bila boleh lanjut —
- * sehingga handler cukup dua baris di awal:
+ * Mengembalikan respons 403 bila bukan pengatur room ini, atau `null` bila
+ * boleh lanjut — sehingga handler cukup dua baris di awal:
  *
- *   const denied = await requireAdmin();
+ *   const denied = await requireAdmin(roomId);
  *   if (denied) return denied;
  */
-export async function requireAdmin(): Promise<NextResponse | null> {
-  if (await isAdminRequest()) return null;
+export async function requireAdmin(
+  roomId: string,
+): Promise<NextResponse | null> {
+  if (!isValidRoomId(roomId)) {
+    return NextResponse.json(
+      { error: "Id room tidak sah." },
+      { status: 400 },
+    );
+  }
+
+  if (await isAdminRequest(roomId)) return null;
 
   return NextResponse.json(
     {
       error:
-        "Aksi ini hanya untuk pengatur. Masuk sebagai pengatur lebih dulu.",
+        "Aksi ini hanya untuk pengatur room ini. Masuk sebagai pengatur " +
+        "lebih dulu.",
       forbidden: true,
     },
     { status: 403 },

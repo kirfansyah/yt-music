@@ -95,6 +95,123 @@ async function loadNextUpNext(
   return (data?.[0] as QueueItem) ?? null;
 }
 
+/** Dilempar saat membuat room dengan id yang sudah dipakai. */
+export class RoomExistsError extends Error {
+  constructor(roomId: string) {
+    super(`Room "${roomId}" sudah ada. Pilih id lain.`);
+    this.name = "RoomExistsError";
+  }
+}
+
+export type RoomRow = {
+  id: string;
+  name: string;
+  created_by: string;
+  has_pin: boolean;
+  created_at: string;
+};
+
+/** Satu room, atau null bila belum ada. */
+export async function loadRoom(roomId: string): Promise<RoomRow | null> {
+  const { data, error } = await getSupabaseAdmin()
+    .from("rooms")
+    .select("*")
+    .eq("id", roomId)
+    .maybeSingle();
+
+  if (error) throw error;
+  return (data as RoomRow) ?? null;
+}
+
+/**
+ * Membuat room BARU. Melempar RoomExistsError bila id-nya sudah dipakai.
+ *
+ * Beda dari ensureRoom, dan bedanya penting: ensureRoom sengaja diam saja bila
+ * room sudah ada, karena ia dipanggil pada setiap pemuatan halaman. Di sini
+ * justru kebalikannya yang dibutuhkan — orang yang membuat room akan menjadi
+ * pengaturnya, jadi "room ini ternyata sudah ada" HARUS menjadi penolakan.
+ * Kalau tidak, seseorang bisa mengetik id room orang lain di form pembuatan,
+ * lalu memasang PIN-nya sendiri di room yang bukan miliknya.
+ */
+export async function createRoom(
+  roomId: string,
+  name: string,
+  createdBy: string,
+): Promise<RoomRow> {
+  const admin = getSupabaseAdmin();
+
+  let { data, error } = await admin
+    .from("rooms")
+    .insert({ id: roomId, name, created_by: createdBy })
+    .select()
+    .maybeSingle();
+
+  // Mundur dengan mulus bila kolom created_by belum ada, alasan yang sama
+  // seperti fallback PGRST204 di addToQueue: urutan deploy tidak boleh
+  // mematikan fiturnya. Tanpa ini, membuat room GAGAL TOTAL sampai migration
+  // dijalankan ulang — padahal nama pembuat hanyalah label di daftar room.
+  if (error?.code === "PGRST204") {
+    console.warn(
+      "[createRoom] Kolom created_by belum ada — jalankan ulang " +
+        "supabase/migrations/0001_init.sql. Room tetap dibuat tanpa nama pembuat.",
+    );
+    ({ data, error } = await admin
+      .from("rooms")
+      .insert({ id: roomId, name })
+      .select()
+      .maybeSingle());
+  }
+
+  if (error) {
+    // 23505 = pelanggaran unique. Dipakai sebagai penanda "sudah ada", bukan
+    // dengan memeriksa lebih dulu lalu menyisipkan: dua orang yang membuat room
+    // ber-id sama pada detik yang sama akan sama-sama lolos pemeriksaan itu.
+    if (error.code === "23505") throw new RoomExistsError(roomId);
+    throw error;
+  }
+  if (!data) throw new RoomExistsError(roomId);
+
+  const { error: stateError } = await admin
+    .from("room_state")
+    .upsert({ room_id: roomId }, { onConflict: "room_id", ignoreDuplicates: true });
+  if (stateError) throw stateError;
+
+  return data as RoomRow;
+}
+
+/** Mengganti nama tampilan sebuah room. */
+export async function renameRoom(roomId: string, name: string): Promise<void> {
+  const { error } = await getSupabaseAdmin()
+    .from("rooms")
+    .update({ name })
+    .eq("id", roomId);
+  if (error) throw error;
+}
+
+/**
+ * Menghapus room beserta seluruh isinya.
+ *
+ * Antrean, playlist, state, dan riwayat ikut terhapus lewat `on delete cascade`
+ * di migration. PIN-nya TIDAK ikut: `app_settings` tidak punya foreign key ke
+ * `rooms`, jadi barisnya dihapus di sini. Kalau dilewatkan, membuat ulang room
+ * dengan id yang sama akan mewarisi PIN pemilik lama — dan pemilik baru tidak
+ * akan pernah tahu kenapa PIN-nya tidak berlaku.
+ */
+export async function deleteRoom(roomId: string): Promise<void> {
+  const admin = getSupabaseAdmin();
+
+  // State dihapus lebih dulu: room_state.current_item_id menunjuk queue_items,
+  // dan urutan penghapusan yang salah bisa ditolak foreign key.
+  const { error: stateError } = await admin
+    .from("room_state")
+    .delete()
+    .eq("room_id", roomId);
+  if (stateError) throw stateError;
+
+  const { error } = await admin.from("rooms").delete().eq("id", roomId);
+  if (error) throw error;
+}
+
 /** Membuat room beserta barisan state-nya bila belum ada. */
 export async function ensureRoom(roomId: string): Promise<void> {
   const admin = getSupabaseAdmin();

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useYouTubeEngine } from "./useYouTubeEngine";
 import {
   decideCorrection,
-  hasOverrun,
+  shouldAdvanceOnOverrun,
   isLikelyAd,
   targetPositionMs,
 } from "@/lib/sync/engine";
@@ -285,8 +285,15 @@ export function useSyncedPlayback({
         return;
       }
 
-      /* --- jaring pengaman akhir lagu --- */
-      if (hasOverrun(target, item.duration_ms)) {
+      /*
+       * --- jaring pengaman akhir lagu ---
+       *
+       * Memakai shouldAdvanceOnOverrun, BUKAN hasOverrun(target, durasi).
+       * `target` di atas sudah dibatasi ke durasi lagu, sehingga syarat
+       * "melewati durasi + 3 detik" tidak pernah bisa benar — seluruh jaring
+       * pengaman ini dulu adalah kode mati. Lihat lib/sync/engine.ts.
+       */
+      if (shouldAdvanceOnOverrun(s, serverNow(), item.duration_ms)) {
         if (isConductorRef.current) void requestAdvance(s.version);
         return;
       }

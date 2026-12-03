@@ -22,6 +22,24 @@ create table if not exists rooms (
   created_at timestamptz not null default now()
 );
 
+-- Pembuat room, untuk ditampilkan di daftar room.
+-- Sama seperti queue_items.added_by: nama yang DIDEKLARASIKAN KLIEN dan tidak
+-- diverifikasi, jadi ini label, bukan bukti kepemilikan. Yang menentukan
+-- wewenang tetap PIN.
+alter table rooms add column if not exists created_by text not null default 'anon';
+
+-- PENANDA apakah room ini punya PIN. BUKAN PIN-nya.
+--
+-- Perbedaan ini penting dan bukan sekadar penamaan: `rooms` diberi hak select
+-- kepada role `anon` (lihat blok GRANT di bawah), dan browser memang membaca
+-- Supabase langsung dengan anon key. Kolom berisi PIN di tabel ini akan terbaca
+-- publik hanya dengan satu panggilan curl.
+--
+-- Karena itu PIN-nya sendiri disimpan di app_settings dengan kunci
+-- `admin_pin:<roomId>` — tabel service_role-only. Kolom boolean ini hanya untuk
+-- menampilkan ikon gembok di daftar room, dan tidak membocorkan apa pun.
+alter table rooms add column if not exists has_pin boolean not null default false;
+
 -- ---------------------------------------------------------------------
 -- Antrean lagu
 --
@@ -186,9 +204,48 @@ create table if not exists app_settings (
 -- Barisnya disiapkan kosong supaya terlihat di dashboard dan tinggal diisi.
 -- TIDAK diberi nilai bawaan: PIN bawaan yang bisa ditebak lebih buruk daripada
 -- tidak ada PIN sama sekali.
+--
+-- Baris `admin_pin` tanpa akhiran adalah bentuk LAMA, dari masa satu PIN untuk
+-- seluruh aplikasi. Sekarang setiap room punya barisnya sendiri dengan kunci
+-- `admin_pin:<roomId>`; baris lama ini dipertahankan hanya sebagai tempat
+-- memindahkan nilainya (lihat blok di bawah) dan sebagai arsip.
 insert into app_settings (key, value)
 values ('admin_pin', null)
 on conflict (key) do nothing;
+
+-- ---------------------------------------------------------------------
+-- Memindahkan PIN global lama menjadi PIN room bawaan
+--
+-- INI BUKAN KERAPIAN, INI MENCEGAH KEGAGALAN DIAM.
+--
+-- Tanpa langkah ini, PIN yang sedang dipakai berhenti berlaku begitu kode baru
+-- di-deploy: `getRoomPin('kantor')` mencari kunci `admin_pin:kantor` yang belum
+-- ada, tidak menemukannya, dan menyimpulkan room itu "belum punya PIN". Dan
+-- room tanpa PIN berarti PEMBATASAN MATI — semua orang mendadak jadi pengatur,
+-- tanpa satu pun pesan kesalahan yang menunjukkannya.
+--
+-- `nullif(trim(value), '')` memastikan kolom yang berisi spasi saja tidak ikut
+-- dipindahkan sebagai PIN, sejalan dengan resolvePin di lib/admin-pin.ts.
+-- ---------------------------------------------------------------------
+insert into app_settings (key, value)
+select 'admin_pin:kantor', value
+from app_settings
+where key = 'admin_pin' and nullif(trim(value), '') is not null
+on conflict (key) do nothing;
+
+-- Menyelaraskan penanda gembok dengan keadaan sebenarnya. Dijalankan setiap
+-- kali migration dijalankan, jadi penanda yang sempat melenceng ikut dibetulkan.
+update rooms r
+set has_pin = exists (
+  select 1 from app_settings s
+  where s.key = 'admin_pin:' || r.id
+    and nullif(trim(s.value), '') is not null
+)
+where r.has_pin is distinct from exists (
+  select 1 from app_settings s
+  where s.key = 'admin_pin:' || r.id
+    and nullif(trim(s.value), '') is not null
+);
 
 -- ---------------------------------------------------------------------
 -- Hak akses tabel (GRANT)

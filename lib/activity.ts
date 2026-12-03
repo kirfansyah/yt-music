@@ -32,7 +32,12 @@ export type ActivityAction =
   | "playlist_enqueue"
   | "play_now"
   | "playlist_play_now"
-  | "admin_login";
+  | "admin_login"
+  | "admin_pin_change"
+  | "rename"
+  | "room_create"
+  | "room_rename"
+  | "room_delete";
 
 type Entry = {
   actor: string;

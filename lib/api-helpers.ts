@@ -25,7 +25,25 @@ export function errorResponse(error: unknown, context: string): NextResponse {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  console.error(`[${context}]`, error);
+  /*
+   * Error dari Supabase dicetak per-field, bukan sebagai objek.
+   *
+   * PostgrestError menyimpan code/message/hint pada properti yang TIDAK
+   * enumerable, sehingga `console.error(error)` mencetaknya sebagai `{}` —
+   * benar-benar tanpa keterangan. Itu baru saja memakan waktu: satu-satunya
+   * petunjuk untuk kolom yang belum ada (PGRST204) adalah tanda kurung kosong.
+   */
+  const detail =
+    error && typeof error === "object"
+      ? {
+          code: (error as { code?: string }).code,
+          message: (error as { message?: string }).message,
+          hint: (error as { hint?: string }).hint,
+          details: (error as { details?: string }).details,
+        }
+      : error;
+
+  console.error(`[${context}]`, detail, error instanceof Error ? error.stack : "");
   return NextResponse.json(
     { error: "Terjadi kesalahan di server." },
     { status: 500 },

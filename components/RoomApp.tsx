@@ -6,6 +6,7 @@ import { usePresence } from "@/hooks/usePresence";
 import { useServerClock } from "@/hooks/useServerClock";
 import { useSyncedPlayback } from "@/hooks/useSyncedPlayback";
 import { usePlaylists } from "@/hooks/usePlaylists";
+import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useRecommendations } from "@/hooks/useRecommendations";
 import { useActivity } from "@/hooks/useActivity";
 import {
@@ -21,6 +22,10 @@ import { mayDeleteOwnItem } from "@/lib/queue-permissions";
 import { getPublicConfigError } from "@/lib/config";
 import { JoinDialog } from "./JoinDialog";
 import { AdminPinDialog } from "./AdminPinDialog";
+import { RoomSettingsDialog } from "./RoomSettingsDialog";
+import { CreateRoomDialog } from "./CreateRoomDialog";
+import { RoomSwitcher } from "./RoomSwitcher";
+import { TvMode } from "./TvMode";
 import { LyricsOverlay } from "./LyricsOverlay";
 import { MobileSheet } from "./MobileSheet";
 import { SetupNotice } from "./SetupNotice";
@@ -36,6 +41,8 @@ import {
   PlaylistIcon,
   QueueIcon,
   SearchIcon,
+  SettingsIcon,
+  TvIcon,
   VolumeIcon,
 } from "./Icons";
 import { useRouter } from "next/navigation";
@@ -75,8 +82,14 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
   const [joined, setJoined] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [pinDialogOpen, setPinDialogOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [createRoomOpen, setCreateRoomOpen] = useState(false);
+  const [tvOpen, setTvOpen] = useState(false);
   const [lyricsOpen, setLyricsOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
+
+  /** Dipakai pintasan "/" untuk melompat ke kotak pencarian. */
+  const searchRef = useRef<HTMLInputElement>(null);
 
   /**
    * Lebar panel kanan, bisa digeser dan tersimpan LOKAL per PC.
@@ -271,6 +284,8 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
 
   const handleJoin = useCallback(
     (name: string) => {
+      const previous = nickname;
+
       storeNickname(name);
       setNickname(name);
       setJoined(true);
@@ -278,8 +293,34 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
       // Dipanggil dari dalam klik ini juga, selagi izin autoplay dari browser
       // masih berlaku.
       enableAudio();
+
+      /*
+       * Penggantian nama dicatat ke riwayat aksi.
+       *
+       * Nama tersimpan di localStorage dan tidak pernah dikirim ke server
+       * kecuali sebagai label pada aksi lain, jadi tanpa ini orang di room
+       * melihat nama baru muncul entah dari mana.
+       *
+       * Hanya dikirim bila namanya BENAR-BENAR berubah — pengisian nama
+       * pertama kali bukan penggantian, dan membuka lalu menutup dialog tanpa
+       * mengubah apa pun tidak boleh mengisi riwayat dengan baris kosong.
+       * Server memeriksa hal yang sama lagi, karena pemeriksaan di klien bukan
+       * jaminan.
+       *
+       * Tidak di-await: ini catatan tambahan, dan kegagalannya tidak boleh
+       * menunda masuknya seseorang ke room.
+       */
+      if (previous && previous !== name) {
+        void fetch(`/api/room/${roomId}/rename`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ from: previous, to: name }),
+        }).catch(() => {
+          // Riwayat gagal dicatat bukan alasan mengganggu pengguna.
+        });
+      }
     },
-    [enableAudio],
+    [enableAudio, nickname, roomId],
   );
 
   /* ------------------------------------------------------------------ */
@@ -644,19 +685,64 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
 
   const leaveAdmin = useCallback(async () => {
     try {
-      await fetch("/api/admin/session", { method: "DELETE" });
+      // Hanya cookie room INI yang dihapus; wewenang di room lain tidak ikut
+      // dilepas, karena masing-masing punya cookienya sendiri.
+      await fetch(`/api/room/${roomId}/admin`, { method: "DELETE" });
       showToast("Keluar dari mode pengatur");
       router.refresh();
     } catch {
       showToast("Gagal keluar dari mode pengatur");
     }
-  }, [router, showToast]);
+  }, [roomId, router, showToast]);
+
+  /* ------------------------------------------------------------------ */
+  /* Pintasan keyboard                                                   */
+  /* ------------------------------------------------------------------ */
+
+  const isPlaying = state?.is_playing ?? false;
+
+  /*
+   * Dimatikan selama ada dialog terbuka.
+   *
+   * Tanpa ini, menekan spasi di dialog PIN akan menjeda musik satu kantor, dan
+   * Escape di dialog akan berebut dengan pintasan. Dialog punya penanganan
+   * tombolnya sendiri, jadi pintasan global harus mengalah.
+   */
+  const shortcutsEnabled =
+    !dialogOpen &&
+    !pinDialogOpen &&
+    !settingsOpen &&
+    !createRoomOpen &&
+    !lyricsOpen &&
+    !tvOpen &&
+    joined;
+
+  useKeyboardShortcuts({
+    enabled: shortcutsEnabled,
+    canControl: isAdmin,
+    onTogglePlay: () =>
+      void control({ action: isPlaying ? "pause" : "play" }),
+    onNext: () => void control({ action: "skip" }),
+    onPrev: () => void control({ action: "prev" }),
+    onSeekBy: (deltaMs) => {
+      const duration = currentItem?.duration_ms ?? 0;
+      const target = playback.positionMs + deltaMs;
+      // Dibatasi di klien supaya menekan panah kiri di awal lagu tidak
+      // mengirim posisi negatif ke server.
+      const clamped = Math.max(
+        0,
+        duration > 0 ? Math.min(target, duration) : target,
+      );
+      void control({ action: "seek", positionMs: clamped });
+    },
+    onToggleMute: playback.toggleMuted,
+    onToggleLyrics: () => setLyricsOpen((v) => !v),
+    onFocusSearch: () => searchRef.current?.focus(),
+  });
 
   /* ------------------------------------------------------------------ */
   /* Render                                                              */
   /* ------------------------------------------------------------------ */
-
-  const isPlaying = state?.is_playing ?? false;
 
   /*
    * Baris tab dan isinya didefinisikan SEKALI lalu dipakai dua kali: oleh
@@ -667,7 +753,7 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
    * ponsel tetap sama setelah layar diperbesar.
    */
   const panelTabs = (
-    <div className="flex gap-1">
+    <div className="flex gap-1 rounded-full bg-[var(--color-surface-2)] p-1">
       <TabButton
         active={tab === "queue"}
         onClick={() => setTab("queue")}
@@ -760,6 +846,36 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
         />
       )}
 
+      {settingsOpen && (
+        <RoomSettingsDialog
+          roomId={roomId}
+          roomName={roomName}
+          nickname={nickname}
+          // `adminEnabled` berarti room ini punya PIN. Dipakai untuk menentukan
+          // apakah form meminta PIN lama atau menawarkan memasang PIN pertama.
+          hasPin={adminEnabled}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {createRoomOpen && (
+        <CreateRoomDialog
+          nickname={nickname}
+          onClose={() => setCreateRoomOpen(false)}
+        />
+      )}
+
+      {tvOpen && (
+        <TvMode
+          roomName={roomName}
+          currentItem={currentItem}
+          upNext={upNext}
+          positionMs={playback.positionMs}
+          listeners={participants.length}
+          onClose={() => setTvOpen(false)}
+        />
+      )}
+
       {/* Lirik memakai positionMs yang sama dengan pemutaran, sehingga baris
           yang menyala sama di semua PC. */}
       {lyricsOpen && currentItem && (
@@ -794,12 +910,22 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
         paling kanan (ganti nama dan Pengatur) terdorong ke luar layar sehingga
         benar-benar tidak bisa ditekan.
       */}
-      <header className="flex flex-none flex-wrap items-center gap-x-3 gap-y-2 border-b border-[var(--color-line)] px-4 py-3">
-        <div className="flex flex-none items-center gap-2">
-          <span className="grid h-7 w-7 place-items-center rounded-full bg-[var(--color-accent)] text-sm font-bold text-white">
+      <header className="flex flex-none flex-wrap items-center gap-x-2 gap-y-2 border-b border-[var(--color-line)] px-3 py-2.5 sm:gap-x-3 sm:px-4">
+        <div className="flex min-w-0 flex-none items-center gap-2">
+          <span className="grid h-7 w-7 flex-none place-items-center rounded-full bg-[var(--color-accent)] text-sm font-bold text-white">
             ♪
           </span>
-          <h1 className="hidden text-sm font-semibold sm:block">{roomName}</h1>
+          {/* Nama room sekaligus jalan pindah room. Disembunyikan di ponsel
+              karena baris pertama di sana sudah penuh oleh tombol yang harus
+              tetap terjangkau — pemindah room tetap bisa dicapai lewat halaman
+              /room. */}
+          <div className="hidden min-w-0 sm:block">
+            <RoomSwitcher
+              roomId={roomId}
+              roomName={roomName}
+              onCreateRoom={() => setCreateRoomOpen(true)}
+            />
+          </div>
         </div>
 
         {/*
@@ -810,63 +936,79 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
           `min-w-0` tetap dipasang meski barisnya sudah terpisah: tanpa itu,
           header akan meluber lagi begitu ada elemen baru ditambahkan di sini.
         */}
-        <div className="relative order-last min-w-0 w-full sm:order-none sm:mx-auto sm:w-auto sm:max-w-xl sm:flex-1">
-          <SearchIcon className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--color-muted)]" />
+        <div className="relative order-last w-full min-w-0 sm:order-none sm:mx-auto sm:w-auto sm:max-w-2xl sm:flex-1">
+          <SearchIcon className="pointer-events-none absolute top-1/2 left-4 h-[18px] w-[18px] -translate-y-1/2 text-[var(--color-muted)]" />
           <input
+            ref={searchRef}
             value={query}
-            placeholder="Cari lagu atau penyanyi"
+            placeholder="Telusuri lagu, album, artis"
             onChange={(event) => setQuery(event.target.value)}
-            className="w-full rounded-full border border-[var(--color-line)] bg-[var(--color-surface-2)] py-2 pr-4 pl-9 text-sm outline-none transition focus:border-[var(--color-accent)]"
+            className="w-full rounded-full border border-[var(--color-line)] bg-[var(--color-surface-2)] py-2.5 pr-4 pl-11 text-sm outline-none transition placeholder:text-[var(--color-muted)] focus:border-[var(--color-accent)] focus:bg-[var(--color-surface)]"
           />
         </div>
 
-        {/* Nickname bisa diklik untuk ganti nama — dialognya tidak lagi muncul
-            sendiri setiap pemuatan halaman, jadi perlu jalan masuk di sini.
-
-            Di ponsel hanya namanya; jumlah pendengar dipindah ke panel, karena
-            di header ia hanya memakan ruang yang dibutuhkan tombol. */}
+        {/* Mode TV: tampilan layar penuh untuk monitor bersama. */}
         <button
           type="button"
-          onClick={() => setDialogOpen(true)}
-          title="Ganti nama"
-          className="ml-auto flex-none rounded-lg px-2 py-1 text-right text-xs text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] sm:ml-0"
+          onClick={() => setTvOpen(true)}
+          title="Mode TV — tampilan layar penuh"
+          className="ml-auto flex-none rounded-full p-2 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] sm:ml-0"
         >
-          {nickname && (
-            <span className="block max-w-[10rem] truncate font-medium">
-              {nickname}
-            </span>
+          <TvIcon className="h-[18px] w-[18px]" />
+        </button>
+
+        {/* Jalan masuk mode pengatur.
+            - Belum pengatur -> dialog PIN
+            - Sudah pengatur -> dialog pengaturan room (ganti nama, ubah PIN,
+              keluar, hapus room)
+
+            Tetap ditampilkan walau room belum punya PIN, karena di situlah
+            jalan untuk MEMASANG PIN dan mengklaim room lama. */}
+        <button
+          type="button"
+          onClick={() =>
+            isAdmin ? setSettingsOpen(true) : setPinDialogOpen(true)
+          }
+          title={
+            isAdmin
+              ? "Pengaturan room"
+              : "Masuk sebagai pengatur room ini (perlu PIN)"
+          }
+          className={`flex flex-none items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium transition sm:px-3 ${
+            isAdmin
+              ? "bg-[var(--color-accent)] text-white hover:brightness-110"
+              : "bg-[var(--color-surface-2)] text-[var(--color-muted)] hover:text-[var(--color-text)]"
+          }`}
+        >
+          {isAdmin ? (
+            <SettingsIcon className="h-4 w-4" />
+          ) : (
+            <KeyIcon className="h-4 w-4" />
           )}
-          <span className="hidden sm:block">
-            {participants.length} online
+          <span className="hidden sm:inline">
+            {isAdmin ? "Pengatur" : "Pengatur?"}
           </span>
         </button>
 
-        {/* Jalan masuk mode pengatur. Disembunyikan bila pembatasan tidak
-            aktif, karena saat itu semua orang sudah punya wewenang penuh.
-
-            Label teksnya baru muncul dari sm; di ponsel cukup ikon, supaya
-            baris pertama tidak kembali meluber. */}
-        {adminEnabled && (
-          <button
-            type="button"
-            onClick={() => (isAdmin ? void leaveAdmin() : setPinDialogOpen(true))}
-            title={
-              isAdmin
-                ? "Keluar dari mode pengatur"
-                : "Masuk sebagai pengatur (perlu PIN)"
-            }
-            className={`flex flex-none items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium transition sm:px-3 ${
-              isAdmin
-                ? "bg-[var(--color-accent)] text-white hover:brightness-110"
-                : "bg-[var(--color-surface-2)] text-[var(--color-muted)] hover:text-[var(--color-text)]"
-            }`}
-          >
-            <KeyIcon className="h-4 w-4 sm:hidden" />
-            <span className="hidden sm:inline">
-              {isAdmin ? "Pengatur" : "Pengatur?"}
+        {/* Avatar bulat berisi huruf pertama nickname, seperti di referensi.
+            Diklik untuk ganti nama — dialognya tidak lagi muncul sendiri setiap
+            pemuatan halaman, jadi perlu jalan masuk di sini. */}
+        <button
+          type="button"
+          onClick={() => setDialogOpen(true)}
+          title={`${nickname ?? "Belum ada nama"} — ${participants.length} online. Klik untuk ganti nama.`}
+          className="flex flex-none items-center gap-2 rounded-full p-0.5 transition hover:bg-[var(--color-surface-2)]"
+        >
+          <span className="grid h-8 w-8 flex-none place-items-center rounded-full bg-[var(--color-surface-3)] text-xs font-bold uppercase">
+            {nickname?.trim().charAt(0) || "?"}
+          </span>
+          <span className="hidden pr-1.5 text-left text-[11px] leading-tight text-[var(--color-muted)] lg:block">
+            <span className="block max-w-[8rem] truncate font-medium text-[var(--color-text)]">
+              {nickname}
             </span>
-          </button>
-        )}
+            {participants.length} online
+          </span>
+        </button>
       </header>
 
       {/* Isi */}
@@ -880,23 +1022,20 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
           )}
 
           {!adminEnabled && (
-            <p className="mb-3 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-2 text-xs leading-relaxed text-[var(--color-muted)]">
-              Pembatasan wewenang sedang <strong>tidak aktif</strong> karena PIN
-              pengatur belum diset — semua orang bisa memutar, menjeda, dan
-              menghapus lagu. Untuk mengaktifkannya, isi kolom{" "}
-              <code className="rounded bg-[var(--color-surface-2)] px-1 py-0.5">
-                value
-              </code>{" "}
-              pada baris{" "}
-              <code className="rounded bg-[var(--color-surface-2)] px-1 py-0.5">
-                admin_pin
-              </code>{" "}
-              di tabel{" "}
-              <code className="rounded bg-[var(--color-surface-2)] px-1 py-0.5">
-                app_settings
-              </code>{" "}
-              lewat dashboard Supabase.
-            </p>
+            <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] px-4 py-3">
+              <p className="min-w-0 flex-1 text-xs leading-relaxed text-[var(--color-muted)]">
+                Room ini <strong>belum punya pengatur</strong> — semua orang
+                bisa memutar, menjeda, dan menghapus lagu. Pasang PIN untuk
+                menjadi pengaturnya.
+              </p>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="flex-none rounded-full bg-[var(--color-accent)] px-4 py-2 text-xs font-semibold text-white transition hover:brightness-110"
+              >
+                Pasang PIN
+              </button>
+            </div>
           )}
 
           {playback.error && (
@@ -925,7 +1064,6 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
             query={submittedQuery || query}
             pendingVideoIds={pendingVideoIds}
             playlists={playlists}
-            isAdmin={isAdmin}
             onAdd={addToQueue}
             onAddToPlaylist={addTrackToPlaylist}
             onCreatePlaylist={createPlaylist}
@@ -1041,9 +1179,10 @@ function TabButton({
     <button
       type="button"
       onClick={onClick}
-      className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition ${
+      aria-pressed={active}
+      className={`flex flex-1 items-center justify-center gap-1.5 rounded-full py-1.5 text-xs font-medium transition ${
         active
-          ? "bg-[var(--color-surface-2)] text-[var(--color-text)]"
+          ? "bg-[var(--color-surface-hover)] text-[var(--color-text)]"
           : "text-[var(--color-muted)] hover:text-[var(--color-text)]"
       }`}
     >

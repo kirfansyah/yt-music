@@ -12,7 +12,8 @@ type Props = {
 };
 
 /**
- * Kartu lagu gaya YouTube Music: cover persegi, judul dan artis satu baris.
+ * Kartu lagu gaya YouTube Music: cover persegi besar, judul tebal satu baris,
+ * artis di bawahnya dengan warna redup.
  *
  * Aksinya HANYA "antre", dan itu disengaja. Memutar langsung dari kartu akan
  * menuntut metadata lagu dikirim dari browser, sementara putar-sekarang di
@@ -22,23 +23,23 @@ type Props = {
  */
 export function TrackCard({ track, note, pending, onAdd }: Props) {
   return (
-    <li className="group w-[150px] flex-none snap-start">
+    <li className="group w-[160px] flex-none snap-start sm:w-[180px]">
       <button
         type="button"
         disabled={pending}
         onClick={() => onAdd(track)}
         title={`Masukkan "${track.title}" ke antrean`}
-        className="relative block w-full overflow-hidden rounded-xl bg-[var(--color-surface-2)] transition disabled:opacity-50"
+        className="relative block w-full overflow-hidden rounded-[var(--radius-card)] bg-[var(--color-surface-2)] transition disabled:opacity-50"
       >
         {track.thumbnailUrl ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
             src={track.thumbnailUrl}
             alt=""
-            width={150}
-            height={150}
+            width={180}
+            height={180}
             loading="lazy"
-            className="aspect-square w-full object-cover transition group-hover:brightness-75"
+            className="aspect-square w-full object-cover transition duration-200 group-hover:brightness-[0.55]"
           />
         ) : (
           <div className="aspect-square w-full bg-[var(--color-surface-3)]" />
@@ -49,24 +50,29 @@ export function TrackCard({ track, note, pending, onAdd }: Props) {
          * keyboard. Tanpa focus-visible, pengguna keyboard tidak akan pernah
          * melihat bahwa kartunya bisa ditekan.
          */}
-        <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100">
-          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--color-accent)] text-white shadow-lg">
+        <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition duration-200 group-hover:opacity-100 group-focus-visible:opacity-100">
+          <span className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--color-accent)] text-white shadow-lg">
             <AddIcon className="h-5 w-5" />
           </span>
         </span>
       </button>
 
-      <p className="mt-2 truncate text-sm font-medium" title={track.title}>
+      <p
+        className="mt-2.5 truncate text-sm font-semibold leading-snug"
+        title={track.title}
+      >
         {track.title}
       </p>
       <p
-        className="truncate text-xs text-[var(--color-muted)]"
+        className="truncate text-[13px] text-[var(--color-muted)]"
         title={track.artist}
       >
         {track.artist || "—"}
       </p>
       {note && (
-        <p className="truncate text-[11px] text-[var(--color-muted)]">{note}</p>
+        <p className="truncate text-[11px] text-[var(--color-muted)]/70">
+          {note}
+        </p>
       )}
     </li>
   );

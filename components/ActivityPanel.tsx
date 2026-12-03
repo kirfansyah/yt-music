@@ -26,6 +26,11 @@ const LABELS: Record<string, string> = {
   play_now: "memutar langsung",
   playlist_play_now: "memutar playlist langsung",
   admin_login: "masuk sebagai pengatur",
+  admin_pin_change: "mengganti PIN pengatur",
+  rename: "berganti nama",
+  room_create: "membuat room",
+  room_rename: "mengganti nama room",
+  room_delete: "menghapus room",
 };
 
 function formatTime(iso: string): string {

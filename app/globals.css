@@ -1,14 +1,27 @@
 @import "tailwindcss";
 
+/*
+ * Palet mengikuti YouTube Music.
+ *
+ * Nilai surface-nya sengaja berdekatan: di YT Music beda antar lapisan sangat
+ * tipis, dan kontras yang terlalu kuat justru membuat tampilan terasa seperti
+ * kotak-kotak yang ditempel, bukan satu permukaan.
+ */
 @theme {
   --color-bg: #030303;
   --color-surface: #0f0f0f;
   --color-surface-2: #1c1c1c;
   --color-surface-3: #2a2a2a;
+  /* Satu tingkat lagi untuk keadaan hover pada kartu, supaya tidak perlu
+     menumpuk opacity yang hasilnya berbeda di atas latar berbeda. */
+  --color-surface-hover: #383838;
   --color-line: #2f2f2f;
   --color-text: #f1f1f1;
   --color-muted: #a0a0a0;
   --color-accent: #ff0033;
+
+  /* Sudut kartu. Di referensi, cover album membulat cukup besar. */
+  --radius-card: 0.75rem;
 }
 
 html,
@@ -108,4 +121,31 @@ body {
 .panel-resizer {
   cursor: col-resize;
   touch-action: none;
+}
+
+/*
+ * Menyembunyikan scrollbar rak mendatar.
+ *
+ * Raknya tetap BISA digulir — dengan roda, sentuhan, keyboard, maupun tombol
+ * panah di judulnya. Yang disembunyikan hanya batangnya, mengikuti referensi,
+ * di mana scrollbar rak baru muncul saat kursor berada di atasnya.
+ *
+ * Tidak dipakai `overflow: hidden`: itu akan benar-benar mematikan penggulirannya.
+ */
+.shelf-scroll {
+  scrollbar-width: none;
+}
+.shelf-scroll::-webkit-scrollbar {
+  height: 0;
+}
+
+/*
+ * Garis warna di tepi kiri chip genre, seperti di referensi.
+ *
+ * Memakai border-left, bukan elemen semu, supaya tinggi garisnya otomatis
+ * mengikuti tinggi chip tanpa perlu menyamakan ukuran secara manual.
+ */
+.genre-chip {
+  border-left-width: 4px;
+  border-left-style: solid;
 }

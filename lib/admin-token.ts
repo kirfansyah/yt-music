@@ -8,9 +8,22 @@ import { createHmac, timingSafeEqual } from "node:crypto";
  * seluruh runtime Next.
  *
  * Token terverifikasi sendiri: `${expiresAt}.${hmac}`, dengan hmac =
- * HMAC-SHA256 berkunci PIN atas string `admin|${expiresAt}`. Karena itu tidak
- * perlu tabel sesi — tidak ada tambahan beban database dan tidak ada yang
- * perlu dibersihkan berkala.
+ * HMAC-SHA256 berkunci PIN atas string `admin|${roomId}|${expiresAt}`. Karena
+ * itu tidak perlu tabel sesi — tidak ada tambahan beban database dan tidak ada
+ * yang perlu dibersihkan berkala.
+ *
+ * KENAPA roomId MASUK KE DALAM TANDA TANGAN, dan ini bukan kehati-hatian
+ * berlebihan:
+ *
+ * Kuncinya adalah PIN room itu sendiri. Tanpa roomId di dalam pesan yang
+ * ditandatangani, dua room yang kebetulan memakai PIN yang SAMA akan
+ * menghasilkan tanda tangan yang identik — sehingga token pengatur room A lolos
+ * verifikasi di room B. Dan orang memang akan memakai `1234` di mana-mana.
+ *
+ * Akibatnya persis kebalikan dari "1 room 1 pengatur", tanpa satu pun pesan
+ * kesalahan yang menunjukkannya. Nama cookie yang terpisah per room TIDAK
+ * cukup: nama cookie ditentukan klien, dan klien bisa mengirim nilai cookie
+ * room A dengan nama cookie room B.
  */
 
 /** 30 hari, supaya pengatur tidak perlu mengetik PIN setiap hari. */
@@ -26,20 +39,21 @@ export function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
-function sign(secret: string, expiresAt: number): string {
+function sign(secret: string, roomId: string, expiresAt: number): string {
   return createHmac("sha256", secret)
-    .update(`admin|${expiresAt}`)
+    .update(`admin|${roomId}|${expiresAt}`)
     .digest("hex");
 }
 
-/** Membuat nilai cookie sesi pengatur. */
+/** Membuat nilai cookie sesi pengatur untuk SATU room. */
 export function createToken(
   secret: string,
+  roomId: string,
   now: number = Date.now(),
 ): { value: string; maxAgeSeconds: number; expiresAt: number } {
   const expiresAt = now + SESSION_TTL_MS;
   return {
-    value: `${expiresAt}.${sign(secret, expiresAt)}`,
+    value: `${expiresAt}.${sign(secret, roomId, expiresAt)}`,
     maxAgeSeconds: Math.floor(SESSION_TTL_MS / 1000),
     expiresAt,
   };
@@ -48,16 +62,19 @@ export function createToken(
 /**
  * Memeriksa nilai cookie.
  *
- * Menolak bila: bukan string, bentuknya salah, kedaluwarsa, atau tanda
- * tangannya tidak cocok dengan PIN yang berlaku. Mengganti PIN di server
- * otomatis membatalkan semua token lama, karena PIN itulah kuncinya.
+ * Menolak bila: bukan string, bentuknya salah, kedaluwarsa, tanda tangannya
+ * tidak cocok dengan PIN yang berlaku, ATAU token itu diterbitkan untuk room
+ * lain. Mengganti PIN di server otomatis membatalkan semua token lama untuk
+ * room itu, karena PIN itulah kuncinya.
  */
 export function checkToken(
   secret: string,
+  roomId: string,
   value: unknown,
   now: number = Date.now(),
 ): boolean {
   if (!secret) return false;
+  if (!roomId) return false;
   if (typeof value !== "string") return false;
 
   const separator = value.lastIndexOf(".");
@@ -68,5 +85,5 @@ export function checkToken(
 
   if (!Number.isFinite(expiresAt) || expiresAt <= now) return false;
 
-  return safeEqual(signature, sign(secret, expiresAt));
+  return safeEqual(signature, sign(secret, roomId, expiresAt));
 }

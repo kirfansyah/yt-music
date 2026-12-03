@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { formatDuration } from "@/lib/format";
 import {
   AddIcon,
@@ -18,8 +19,12 @@ type Props = {
   error: string | null;
   busy: boolean;
   /**
-   * Mengelola isi playlist hanya untuk pengatur.
-   * "Antre semua" TETAP terbuka: hasilnya menambah lagu ke antrean.
+   * Wewenang pengatur room ini.
+   *
+   * Sekarang HANYA menentukan tombol "putar sekarang". Membuat playlist,
+   * mengisinya, mengeluarkan lagu, dan menghapusnya terbuka untuk semua orang:
+   * menyusun koleksi lagu tidak mengganggu siapa pun, sedangkan memotong lagu
+   * yang sedang didengar satu ruangan iya.
    */
   isAdmin: boolean;
   onCreate: (name: string) => void;
@@ -102,9 +107,20 @@ function PlaylistList({
   const [name, setName] = useState("");
   const trimmed = name.trim();
 
+  /*
+   * Playlist yang menunggu konfirmasi hapus.
+   *
+   * Semua orang boleh menghapus playlist, dan itu permintaan yang disengaja.
+   * Tapi penghapusannya tidak bisa dibatalkan dan bisa mengenai playlist yang
+   * disusun orang lain berminggu-minggu — jadi satu klik saja terlalu mudah.
+   * Dialog ini mencegah kekeliruan, bukan membatasi wewenang.
+   */
+  const [pendingDelete, setPendingDelete] = useState<PlaylistWithCount | null>(
+    null,
+  );
+
   return (
     <div className="space-y-5">
-      {isAdmin && (
       <form
         className="flex gap-2"
         onSubmit={(event) => {
@@ -130,7 +146,6 @@ function PlaylistList({
           Buat
         </button>
       </form>
-      )}
 
       {error && (
         <p className="rounded-lg border border-[var(--color-accent)]/40 bg-[var(--color-surface)] px-3 py-2 text-xs leading-relaxed text-[var(--color-accent)]">
@@ -144,9 +159,9 @@ function PlaylistList({
         <div className="px-1 py-6 text-center">
           <p className="mb-1 text-sm font-medium">Belum ada playlist</p>
           <p className="text-xs leading-relaxed text-[var(--color-muted)]">
-            {isAdmin
-              ? "Buat playlist di atas, lalu simpan lagu ke dalamnya lewat ikon playlist di hasil pencarian."
-              : "Pengatur belum membuat playlist. Kalau sudah ada, kamu bisa memasukkan seisinya ke antrean dari sini."}
+            Buat playlist di atas, lalu simpan lagu ke dalamnya lewat ikon
+            playlist di hasil pencarian. Siapa pun boleh membuat dan
+            mengisinya.
           </p>
         </div>
       ) : (
@@ -205,19 +220,30 @@ function PlaylistList({
               </button>
               )}
 
-              {isAdmin && (
               <button
                 type="button"
                 title="Hapus playlist"
-                onClick={() => onDelete(playlist.id)}
+                onClick={() => setPendingDelete(playlist)}
                 className="flex-none rounded-full p-1.5 text-[var(--color-muted)] opacity-0 transition hover:bg-[var(--color-surface-3)] hover:text-[var(--color-accent)] group-hover:opacity-100"
               >
                 <TrashIcon className="h-3.5 w-3.5" />
               </button>
-              )}
             </li>
           ))}
         </ul>
+      )}
+
+      {pendingDelete && (
+        <ConfirmDialog
+          title="Hapus playlist ini?"
+          message={`"${pendingDelete.name}" berisi ${pendingDelete.itemCount} lagu dan dibuat oleh ${pendingDelete.created_by}. Penghapusan tidak bisa dibatalkan.`}
+          confirmLabel="Hapus playlist"
+          onCancel={() => setPendingDelete(null)}
+          onConfirm={() => {
+            onDelete(pendingDelete.id);
+            setPendingDelete(null);
+          }}
+        />
       )}
     </div>
   );
@@ -332,9 +358,8 @@ function PlaylistDetail({
         <div className="px-2 py-8 text-center">
           <p className="mb-1 text-sm font-medium">Playlist ini masih kosong</p>
           <p className="text-xs leading-relaxed text-[var(--color-muted)]">
-            {isAdmin
-              ? "Cari lagu, lalu tekan ikon playlist di baris hasil pencarian untuk menyimpannya ke sini."
-              : "Hanya pengatur yang bisa mengisi playlist."}
+            Cari lagu, lalu tekan ikon playlist di baris hasil pencarian untuk
+            menyimpannya ke sini.
           </p>
         </div>
       ) : (
@@ -391,7 +416,8 @@ function PlaylistDetail({
                 <AddIcon className="h-3.5 w-3.5" />
               </button>
 
-              {isAdmin && (
+              {/* Tanpa konfirmasi, berbeda dari hapus playlist: satu lagu
+                  mudah dimasukkan kembali, seisi playlist tidak. */}
               <button
                 type="button"
                 title="Keluarkan dari playlist"
@@ -400,7 +426,6 @@ function PlaylistDetail({
               >
                 <TrashIcon className="h-3.5 w-3.5" />
               </button>
-              )}
             </li>
           ))}
         </ul>

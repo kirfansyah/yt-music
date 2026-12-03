@@ -177,7 +177,7 @@ try {
   // Beri waktu IFrame API dimuat dan player dipasang.
   await sleep(9000);
 
-  console.log("\n==> [1/4] Host player tidak boleh menggantikan node React");
+  console.log("\n==> [1/5] Host player tidak boleh menggantikan node React");
   const dom = await run(`(() => {
     const wrapper = document.querySelector('div.yt-engine-host');
     const frame = [...document.querySelectorAll('iframe')]
@@ -204,7 +204,7 @@ try {
       : "",
   );
 
-  console.log("\n==> [2/4] Dialog pengatur harus bisa dibuka");
+  console.log("\n==> [2/5] Dialog pengatur harus bisa dibuka");
   consoleErrors.length = 0;
   const adminClicked = await run(
     `(() => {
@@ -229,7 +229,7 @@ try {
     await sleep(600);
   }
 
-  console.log("\n==> [3/4] Lirik harus bisa dibuka");
+  console.log("\n==> [3/5] Lirik harus bisa dibuka");
   const lyricsClicked = await run(
     `(() => {
       const b = document.querySelector('[title="Lihat lirik"]');
@@ -249,7 +249,59 @@ try {
     check(open, "klik tombol lirik membuka tampilan lirik");
   }
 
-  console.log("\n==> [4/4] Tidak ada NotFoundError / insertBefore di konsol");
+  console.log("\n==> [4/5] Pintasan keyboard tidak boleh menyala saat mengetik");
+
+  /*
+   * Menekan spasi SUNGGUHAN lewat protokol, bukan event buatan JavaScript.
+   *
+   * Event buatan tidak melewati jalur yang sama dengan ketikan nyata, jadi
+   * memakainya akan membuat pemeriksaan ini terlihat lulus tanpa benar-benar
+   * membuktikan apa pun.
+   *
+   * Yang dijaga: mengetik spasi di kotak pencarian harus MENYISIPKAN SPASI,
+   * bukan menjeda musik satu kantor. Pemeriksa ini tidak login sebagai
+   * pengatur, jadi yang dibuktikan di sini adalah sisi ketikannya; perilaku
+   * jeda/putarnya diuji terpisah dengan cookie pengatur.
+   */
+  const sebelumKetik = await run(
+    `(() => { const i = document.querySelector('header input'); if (!i) return null;
+       i.focus(); return i.value; })()`,
+  );
+
+  if (sebelumKetik === null) {
+    console.log("  lewati  kotak pencarian tidak ditemukan");
+  } else {
+    await send(
+      "Input.dispatchKeyEvent",
+      {
+        type: "keyDown",
+        key: " ",
+        code: "Space",
+        text: " ",
+        windowsVirtualKeyCode: 32,
+      },
+      sessionId,
+    );
+    await send(
+      "Input.dispatchKeyEvent",
+      { type: "keyUp", key: " ", code: "Space" },
+      sessionId,
+    );
+    await sleep(800);
+
+    const sesudahKetik = await run(
+      `document.querySelector('header input').value`,
+    );
+    check(
+      sesudahKetik === sebelumKetik + " ",
+      "spasi masuk ke kotak pencarian, bukan membajak pemutaran",
+      `"${sebelumKetik}" -> "${sesudahKetik}"`,
+    );
+
+    await run(`document.querySelector('header input').blur()`);
+  }
+
+  console.log("\n==> [5/5] Tidak ada NotFoundError / insertBefore di konsol");
   const relevant = consoleErrors.filter((e) =>
     /insertBefore|NotFoundError|removeChild/i.test(String(e)),
   );

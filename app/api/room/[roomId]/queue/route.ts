@@ -95,7 +95,7 @@ export async function POST(request: Request, { params }: Params) {
 
     logActivity(roomId, {
       actor: sanitizeNickname(body?.nickname),
-      isAdmin: await isAdminRequest(),
+      isAdmin: await isAdminRequest(roomId),
       action: "queue_add",
       detail: track.title,
     });
@@ -127,7 +127,7 @@ export async function DELETE(request: Request, { params }: Params) {
     );
   }
 
-  const admin = await isAdminRequest();
+  const admin = await isAdminRequest(roomId);
 
   try {
     if (!admin) {
@@ -176,10 +176,10 @@ type PatchBody = {
  * server hanya perlu menulis satu baris.
  */
 export async function PATCH(request: Request, { params }: Params) {
-  const denied = await requireAdmin();
-  if (denied) return denied;
-
   const { roomId } = await params;
+
+  const denied = await requireAdmin(roomId);
+  if (denied) return denied;
   const body = await readJson<PatchBody>(request);
 
   if (!body?.itemId) {

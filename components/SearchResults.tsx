@@ -13,8 +13,7 @@ type Props = {
   query: string;
   pendingVideoIds: Set<string>;
   playlists: PlaylistWithCount[];
-  /** Menyimpan lagu ke playlist bersama hanya untuk pengatur. */
-  isAdmin: boolean;
+
   onAdd: (track: Track) => void;
   onAddToPlaylist: (playlistId: string, track: Track) => Promise<void>;
   onCreatePlaylist: (name: string) => Promise<string | null>;
@@ -27,7 +26,6 @@ export function SearchResults({
   query,
   pendingVideoIds,
   playlists,
-  isAdmin,
   onAdd,
   onAddToPlaylist,
   onCreatePlaylist,
@@ -123,7 +121,6 @@ export function SearchResults({
                 satu-satunya jalan menyimpan lagu ke playlist praktis tidak
                 bisa ditemukan.
               */}
-              {isAdmin && (
               <AddToPlaylistButton
                 track={track}
                 playlists={playlists}
@@ -131,7 +128,6 @@ export function SearchResults({
                 onCreate={onCreatePlaylist}
                 className="rounded-full p-2 text-[var(--color-muted)]/60 transition hover:bg-[var(--color-surface-3)] hover:text-[var(--color-text)] group-hover:text-[var(--color-muted)]"
               />
-              )}
 
               <button
                 type="button"

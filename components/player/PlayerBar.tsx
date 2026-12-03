@@ -87,7 +87,7 @@ export function PlayerBar({
   return (
     <footer className="flex-none border-t border-[var(--color-line)] bg-[var(--color-surface)]">
       {/* Progress: mencerminkan posisi room, dan menggesernya menggeser untuk semua. */}
-      <div className="relative h-1 w-full bg-[var(--color-surface-3)]">
+      <div className="group/progress relative h-1.5 w-full bg-[var(--color-surface-3)] transition-[height] hover:h-2.5">
         <div
           className="h-full bg-[var(--color-accent)] transition-[width] duration-200 ease-linear"
           style={{ width: `${progress}%` }}
@@ -112,16 +112,16 @@ export function PlayerBar({
             <img
               src={currentItem.thumbnail_url}
               alt=""
-              width={48}
-              height={48}
-              className="h-12 w-12 flex-none rounded object-cover"
+              width={56}
+              height={56}
+              className="h-14 w-14 flex-none rounded-lg object-cover"
             />
           ) : (
-            <div className="h-12 w-12 flex-none rounded bg-[var(--color-surface-2)]" />
+            <div className="h-14 w-14 flex-none rounded-lg bg-[var(--color-surface-2)]" />
           )}
 
           <div className="min-w-0">
-            <p className="truncate text-sm font-medium">
+            <p className="truncate text-sm font-semibold">
               {currentItem?.title ?? "Tidak ada lagu"}
             </p>
             <p className="truncate text-xs text-[var(--color-muted)]">

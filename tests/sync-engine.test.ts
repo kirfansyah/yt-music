@@ -6,6 +6,7 @@ import {
   NUDGE_THRESHOLD_MS,
   decideCorrection,
   hasOverrun,
+  shouldAdvanceOnOverrun,
   isLikelyAd,
   targetPositionMs,
 } from "../lib/sync/engine";
@@ -269,4 +270,80 @@ test("durasi tidak valid menghasilkan nol, bukan NaN", () => {
   assert.equal(parseDurationToMs(""), 0);
   assert.equal(parseDurationToMs("4"), 0);
   assert.equal(parseDurationToMs("a:bc"), 0);
+});
+
+/* ------------------------------------------------------------------ */
+/* shouldAdvanceOnOverrun — jalur yang BENAR-BENAR dipakai hook         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Tes di atas memanggil `hasOverrun` langsung dengan nilai yang sudah disiapkan
+ * tangan, dan semuanya lulus — padahal jaring pengamannya TIDAK PERNAH
+ * BERJALAN di aplikasi.
+ *
+ * Penyebabnya ada di pemasangannya, bukan di fungsinya: hook menghitung
+ * `targetPositionMs(state, now, durasi)`, yang MEMBATASI hasilnya ke `durasi`,
+ * lalu memeriksa `targetMs > durasi + 3000` — syarat yang secara aritmetika
+ * tidak mungkin benar.
+ *
+ * Jadi bagian ini menguji fungsi yang menghitung posisinya SENDIRI dari state
+ * room, yaitu persis yang sekarang dipanggil hook. Seandainya pembatasan itu
+ * kembali masuk, tes di bawah inilah yang gagal.
+ */
+
+const DURASI = 242_000;
+
+test("lagu yang baru lewat sedikit belum memicu maju", () => {
+  // Posisi 243 detik pada lagu 242 detik: masih di dalam masa tenggang 3 detik.
+  const s = state({ position_ms: DURASI });
+  assert.equal(shouldAdvanceOnOverrun(s, T0 + 1_000, DURASI), false);
+});
+
+test("lagu yang jauh melewati durasi memicu maju", () => {
+  // Inilah kasusnya: event ENDED tidak pernah datang, posisi terus berjalan.
+  const s = state({ position_ms: DURASI });
+  assert.equal(
+    shouldAdvanceOnOverrun(s, T0 + 10_000, DURASI),
+    true,
+    "10 detik melewati durasi harus memicu maju",
+  );
+});
+
+/**
+ * Asersi kunci: posisi yang DIBATASI tidak boleh dipakai.
+ *
+ * Kalau implementasinya memakai targetPositionMs dengan argumen durasi, nilai
+ * yang diperiksa akan berhenti tepat di 242.000 dan tes ini gagal — persis
+ * kegagalan yang dulu lolos.
+ */
+test("pembatasan ke durasi TIDAK boleh ikut dipakai di sini", () => {
+  const s = state({ position_ms: 0 });
+  // Satu jam setelah lagu mulai: jelas sudah lewat, berapa pun durasinya.
+  assert.equal(shouldAdvanceOnOverrun(s, T0 + 3_600_000, DURASI), true);
+});
+
+test("lagu yang sedang dijeda tidak pernah dianggap habis", () => {
+  // Posisi tidak berjalan saat dijeda, jadi lagu yang dijeda berjam-jam di
+  // detik terakhir tidak boleh membuat antrean melompat sendiri.
+  const s = state({ is_playing: false, position_ms: DURASI });
+  assert.equal(shouldAdvanceOnOverrun(s, T0 + 3_600_000, DURASI), false);
+});
+
+test("durasi yang belum diketahui tidak memicu maju", () => {
+  // duration_ms bernilai 0 untuk lagu yang metadatanya belum lengkap.
+  // Memaksa maju di keadaan itu akan melewati lagu yang baru saja dimulai.
+  const s = state({ position_ms: 0 });
+  assert.equal(shouldAdvanceOnOverrun(s, T0 + 3_600_000, 0), false);
+});
+
+test("lagu yang baru dimulai tidak memicu maju", () => {
+  const s = state({ position_ms: 0 });
+  assert.equal(shouldAdvanceOnOverrun(s, T0 + 1_000, DURASI), false);
+});
+
+test("ambang masa tenggang persis di batasnya", () => {
+  const s = state({ position_ms: DURASI });
+  // Tepat 3000 ms lewat -> belum; satu milidetik lagi -> ya.
+  assert.equal(shouldAdvanceOnOverrun(s, T0 + 3_000, DURASI), false);
+  assert.equal(shouldAdvanceOnOverrun(s, T0 + 3_001, DURASI), true);
 });

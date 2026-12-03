@@ -100,15 +100,24 @@ Bagikan URL hasil deploy ke 30 PC. Selesai.
 
 ## Pemakaian
 
-> **Perlu dijalankan sekali setelah update ini.** Rak "Sering diputar di kantor"
-> memakai fungsi Postgres baru `top_played_tracks`. Tempel ulang seluruh
+> **WAJIB dijalankan sekali setelah update ini.** Tempel ulang seluruh
 > [`supabase/migrations/0001_init.sql`](supabase/migrations/0001_init.sql) di
-> **SQL Editor** Supabase (aman diulang). Tanpa itu, beranda akan menampilkan
-> pesan *"Gagal memuat lagu sering diputar: Could not find the function..."* —
-> rak radio dan fitur lainnya tetap berjalan normal.
+> **SQL Editor** Supabase (aman diulang).
+>
+> Yang dilakukannya: menambah kolom `rooms.created_by` dan `rooms.has_pin`, serta
+> **memindahkan PIN lama** dari baris `admin_pin` ke `admin_pin:kantor`. Tanpa
+> langkah terakhir itu, PIN yang sekarang berhenti berlaku dan pembatasan di room
+> `kantor` **mati diam-diam** — semua orang mendadak jadi pengatur, tanpa satu pun
+> pesan kesalahan.
+>
+> Sebelum dijalankan, aplikasi tetap hidup: membuat room masih bisa (tanpa nama
+> pembuat), dan daftar room tampil tanpa ikon gembok. Yang tidak akan bekerja
+> adalah masuk sebagai pengatur di room `kantor`.
 
-- **Room**: URL `/room/kantor`. Mau room terpisah per divisi? Buka
-  `/room/apa-saja` — room baru dibuat otomatis.
+- **Room**: URL `/room/kantor`. Mau room terpisah per divisi? Buat lewat menu
+  nama room di header, atau buka `/room` untuk daftar semuanya. Id room harus
+  huruf kecil, angka, dan tanda hubung (3–32 karakter) — divalidasi ketat karena
+  nama cookie sesi pengatur diturunkan darinya.
 - **Masuk**: isi nama sekali. Kunjungan berikutnya **tidak ditanya lagi** —
   nama tersimpan di browser. Klik nama di kanan atas untuk menggantinya.
 - **Menambah lagu**: cari, lalu tekan **Antre**. Semua PC langsung melihatnya.
@@ -140,6 +149,28 @@ Bagikan URL hasil deploy ke 30 PC. Selesai.
 - **Lebar panel**: tarik pembatas antara pencarian dan panel kanan. Klik ganda
   untuk mengembalikan. Tersimpan **lokal per PC**, tidak mengubah tampilan
   orang lain.
+- **Pindah room**: klik nama room di header, atau buka `/room` untuk daftar
+  lengkapnya (lengkap dengan jumlah lagu menunggu dan ikon gembok untuk room
+  yang sudah punya pengatur). Nama, volume, dan identitas tersimpan di browser
+  tanpa terikat room, jadi pindah room **tidak menanyakan nama lagi**.
+- **Mode TV**: ikon TV di header. Layar penuh berisi cover besar, judul, lirik
+  bersinkron, dan antrean berikutnya — untuk monitor bersama. Sengaja **tanpa
+  tombol kontrol apa pun**: monitor bersama biasanya tidak dijaga siapa pun.
+- **Pintasan keyboard**:
+
+  | Tombol | Aksi | Siapa |
+  |---|---|---|
+  | `Spasi` / `K` | putar / jeda | pengatur |
+  | `←` `→` | geser 5 detik | pengatur |
+  | `N` / `P` | lagu berikutnya / sebelumnya | pengatur |
+  | `M` | mute (lokal per PC) | semua |
+  | `L` | buka/tutup lirik | semua |
+  | `/` | lompat ke kotak pencarian | semua |
+
+  Semuanya **mati total selagi mengetik** di kotak pencarian atau isian mana
+  pun. Tanpa itu, menekan spasi saat mengetik akan menjeda musik satu kantor
+  dan yang mengetik tidak akan mengerti kenapa. Diuji dengan penekanan tombol
+  sungguhan lewat CDP, bukan event buatan.
 
 ### Kalau audio tidak terdengar saat halaman dibuka
 
@@ -152,42 +183,60 @@ Bilah itu tidak muncul di PC yang pemakainya memang sengaja membisukan.
 
 ---
 
-## Wewenang (pengatur vs peserta)
+## Wewenang — satu pengatur per room
 
-Secara bawaan **pembatasan tidak aktif** dan semua orang punya wewenang penuh.
+**Setiap room punya pengaturnya sendiri, dengan PIN sendiri.** Pengatur room A
+tidak punya wewenang apa pun di room B.
 
-Untuk mengaktifkannya, isi PIN **di database** — tanpa mengubah env dan tanpa
-redeploy:
+Cara mendapatkannya:
 
-> Dashboard Supabase → **Table Editor** → tabel `app_settings` → baris
-> `admin_pin` → isi kolom `value`.
+- **Membuat room** → klik nama room di header → *Buat room baru*. Isi nama, id,
+  dan PIN. Yang membuat **langsung menjadi pengatur** room itu.
+- **Room yang belum punya PIN** (room lama, atau room yang dibuat sebelum
+  perubahan ini) terbuka untuk semua orang. Siapa pun di dalamnya bisa
+  mengklaimnya lewat **Pengatur?** → *Pasang PIN*.
+- **Mengganti PIN** → tombol **Pengatur** (setelah masuk) → tab *PIN pengatur*.
+  Perlu PIN lama, PIN baru, dan konfirmasinya.
 
-Berlaku paling lama 30 detik (ada cache memori pendek supaya setiap pemuatan
-halaman tidak perlu membaca database).
+Status tersimpan 30 hari sebagai cookie `HttpOnly` **per room**
+(`mk_admin_<roomId>`), jadi satu orang bisa menjadi pengatur beberapa room
+sekaligus tanpa saling menimpa.
 
-Lalu di aplikasi: klik tombol **Pengatur?** di kanan atas, masukkan PIN. Status
-tersimpan 30 hari sebagai cookie `HttpOnly`.
+`ADMIN_PIN` di environment masih didukung sebagai cadangan, tapi **hanya untuk
+room bawaan** (`NEXT_PUBLIC_DEFAULT_ROOM`). Kalau ia berlaku untuk semua room,
+satu variabel env akan membuka setiap room yang belum punya PIN — kebalikan dari
+yang dimaksud.
 
-`ADMIN_PIN` di environment masih didukung sebagai **cadangan**, dipakai hanya
-bila baris di database kosong. Nilai di database selalu menang.
-
-### Tiga hal yang perlu diketahui tentang PIN
+### Empat hal yang perlu diketahui tentang PIN
 
 **PIN tersimpan apa adanya (raw).** Siapa pun yang bisa membuka dashboard
 Supabase, atau memegang `SUPABASE_SERVICE_ROLE_KEY`, bisa membacanya. Itu
 memang disengaja.
 
-**Tabel `app_settings` tidak bisa dibaca `anon`.** Ini syarat, bukan pilihan:
-browser membaca Supabase secara **langsung** dengan anon key, jadi tabel apa pun
-yang `anon` punya hak atasnya praktis bersifat publik. Kalau PIN ada di sana,
-siapa pun bisa menyalinnya dari DevTools lalu masuk sebagai pengatur.
-`npm run db:check` menegaskan ini dengan asersi khusus — pemeriksaan hak akses
-yang mengelompokkan per role **tidak** akan menangkap tabel baru yang salah
-grant.
+**PIN per room disimpan di `app_settings`, BUKAN sebagai kolom di `rooms`.**
+Ini syarat, bukan pilihan gaya. Tabel `rooms` diberi hak `select` kepada `anon`,
+dan browser membaca Supabase secara **langsung** dengan anon key — jadi kolom
+PIN di sana akan terbaca publik hanya dengan satu panggilan `curl`. Kuncinya
+`admin_pin:<roomId>`, di tabel yang `service_role`-only. `rooms.has_pin` hanya
+**penanda boolean** untuk ikon gembok, dan tidak membocorkan apa pun.
+`npm run db:check` menegaskan keduanya — termasuk asersi bahwa `rooms` tidak
+punya kolom bertipe teks yang namanya mengandung `pin`.
 
-**Mengganti PIN mengeluarkan semua pengatur.** Cookie sesi ditandatangani
-dengan PIN sebagai kunci, jadi begitu PIN diganti semua sesi lama tidak sah
-lagi (dalam ≤30 detik). Kalau PIN bocor, cukup ganti nilainya.
+**Token sesi terikat ke room-nya.** Tanda tangannya mencakup id room
+(`admin|<roomId>|<expiresAt>`). Tanpa itu, dua room yang kebetulan memakai PIN
+yang sama akan menghasilkan tanda tangan identik, sehingga pengatur room A
+otomatis menjadi pengatur room B — dan orang **akan** memakai `1234` di
+mana-mana. Nama cookie yang terpisah tidak cukup: nama cookie ditentukan klien.
+Diuji langsung, termasuk mengirim nilai token room A dengan nama cookie room B.
+
+**Mengganti PIN mengeluarkan semua pengatur room itu.** Cookie sesi
+ditandatangani dengan PIN sebagai kunci, jadi begitu PIN diganti semua sesi lama
+tidak sah lagi. Yang mengganti langsung menerima cookie baru — tanpa itu ia akan
+mengeluarkan dirinya sendiri tepat setelah berhasil. Room lain tidak terpengaruh.
+
+**Mengganti PIN tetap meminta PIN lama**, walaupun yang meminta sudah terbukti
+pengatur. Cookie bertahan 30 hari, jadi PC yang ditinggal dalam keadaan login di
+meja terbuka tidak boleh bisa mengganti PIN room hanya dengan membuka menunya.
 
 ### Kenapa PIN, bukan nama
 
@@ -216,9 +265,23 @@ dengan nama tersebut. Hanya PIN yang tidak bisa dipalsukan.
 | Geser posisi lagu | ya | tidak |
 | Hapus lagu dari antrean | ya | hanya lagunya sendiri, sebelum diputar |
 | Urutkan antrean (drag) | ya | tidak |
-| Buat / hapus playlist | ya | tidak |
-| Simpan lagu ke playlist | ya | tidak |
+| **Buat playlist** | ya | **ya** |
+| **Simpan lagu ke playlist** | ya | **ya** |
+| **Keluarkan lagu dari playlist** | ya | **ya** |
+| **Hapus playlist** | ya | **ya** (dengan konfirmasi) |
+| **Buat room baru** | ya | **ya** |
+| **Pindah room** | ya | **ya** |
 | **Putar sekarang** (lagu / playlist) | ya | tidak |
+| Ganti nama room / ubah PIN / hapus room | ya | tidak |
+
+Garis pemisahnya bukan "mengubah data bersama", melainkan **"mengganggu orang
+lain saat itu juga"**. Menyusun playlist tidak mengganggu siapa pun dan bisa
+dibereskan kapan saja; memotong lagu yang sedang didengar satu ruangan tidak
+bisa dibatalkan dan langsung terdengar semua orang.
+
+Hapus playlist terbuka untuk semua, sesuai permintaan, tapi lewat dialog
+konfirmasi — itu mencegah **kekeliruan**, bukan membatasi wewenang. Siapa pun
+yang memanggil endpoint-nya langsung tetap diizinkan.
 
 ### Dua hal yang sengaja dirancang begitu
 
@@ -340,7 +403,7 @@ langkah**, bukan tiga puluh.
 ## Pengujian
 
 ```bash
-npm test         # 89 unit test: sinkronisasi, antrean, wewenang, lirik, PIN
+npm test         # 122 unit test: sinkronisasi, antrean, wewenang, lirik, PIN
 npm run build    # produksi + typecheck
 npm run db:check # validasi migration terhadap Postgres sungguhan (butuh Docker)
 npm run check:browser  # perilaku di browser sungguhan (butuh Chrome + dev server)

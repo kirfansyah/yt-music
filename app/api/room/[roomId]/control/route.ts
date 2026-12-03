@@ -20,12 +20,13 @@ type Params = { params: Promise<{ roomId: string }> };
  * diperlukan pada /advance, yang dipicu otomatis oleh banyak klien sekaligus.
  */
 export async function POST(request: Request, { params }: Params) {
-  // Seluruh kontrol pemutaran hanya untuk pengatur: play, pause, seek, skip,
-  // dan prev semuanya mengubah apa yang didengar 30 PC sekaligus.
-  const denied = await requireAdmin();
-  if (denied) return denied;
-
   const { roomId } = await params;
+
+  // Seluruh kontrol pemutaran hanya untuk pengatur ROOM INI: play, pause, seek,
+  // skip, dan prev semuanya mengubah apa yang didengar satu ruangan sekaligus.
+  // Wewenangnya per room, jadi pengatur room lain tidak ikut berwenang di sini.
+  const denied = await requireAdmin(roomId);
+  if (denied) return denied;
   const body = await readJson<ControlAction>(request);
 
   if (!body?.action) {
