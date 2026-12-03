@@ -100,6 +100,13 @@ Bagikan URL hasil deploy ke 30 PC. Selesai.
 
 ## Pemakaian
 
+> **Perlu dijalankan sekali setelah update ini.** Rak "Sering diputar di kantor"
+> memakai fungsi Postgres baru `top_played_tracks`. Tempel ulang seluruh
+> [`supabase/migrations/0001_init.sql`](supabase/migrations/0001_init.sql) di
+> **SQL Editor** Supabase (aman diulang). Tanpa itu, beranda akan menampilkan
+> pesan *"Gagal memuat lagu sering diputar: Could not find the function..."* —
+> rak radio dan fitur lainnya tetap berjalan normal.
+
 - **Room**: URL `/room/kantor`. Mau room terpisah per divisi? Buka
   `/room/apa-saja` — room baru dibuat otomatis.
 - **Masuk**: isi nama sekali. Kunjungan berikutnya **tidak ditanya lagi** —
@@ -114,6 +121,15 @@ Bagikan URL hasil deploy ke 30 PC. Selesai.
   untuk menyimpan lagu yang sedang diputar), lalu pilih playlist tujuannya.
   Klik sebuah playlist untuk membuka isinya — di sana lagu bisa dikeluarkan atau
   diantre satu per satu. **Antre semua** memuat seisi playlist.
+- **Putar sekarang** (pengatur): tombol ▶ di samping playlist memutar seisi
+  playlist saat itu juga, dan tombol ▶ per lagu memutar satu lagu saja. Lagu
+  yang sudah diantre orang lain **tidak dihapus**, hanya bergeser ke belakang —
+  setelah playlist habis, antrean lanjut seperti biasa.
+- **Beranda**: saat kotak pencarian kosong, yang tampil adalah rak kartu bergaya
+  YT Music: **Sering diputar di kantor** (dihitung dari riwayat room) dan
+  **Mirip dengan "<lagu>"** (radio YT Music dari lagu yang sedang diputar).
+  Aksi di kartu hanya **antre**, terbuka untuk semua. Room yang belum punya
+  riwayat menampilkan chip genre sebagai titik awal.
 - **Lirik**: tekan ikon lirik di player bar. Terbuka layar penuh, dan baris yang
   sedang dinyanyikan disorot. Karena posisi pemutaran sudah disinkronkan ke
   clock server, **baris yang sama menyala di semua PC pada saat yang sama** —
@@ -193,6 +209,7 @@ dengan nama tersebut. Hanya PIN yang tidak bisa dipalsukan.
 | Cari lagu | ya | **ya** |
 | **Tambah lagu ke antrean** | ya | **ya** |
 | Antre seisi playlist | ya | **ya** |
+| Antre lagu dari kartu rekomendasi | ya | **ya** |
 | Volume & mute (lokal per PC) | ya | **ya** |
 | Lihat antrean, riwayat, playlist | ya | **ya** |
 | Play / pause / skip / sebelumnya | ya | tidak |
@@ -201,12 +218,20 @@ dengan nama tersebut. Hanya PIN yang tidak bisa dipalsukan.
 | Urutkan antrean (drag) | ya | tidak |
 | Buat / hapus playlist | ya | tidak |
 | Simpan lagu ke playlist | ya | tidak |
+| **Putar sekarang** (lagu / playlist) | ya | tidak |
 
 ### Dua hal yang sengaja dirancang begitu
 
 **`ADMIN_PIN` kosong = pembatasan mati.** Kalau gagal ke arah terkunci, deploy
 baru tidak akan bisa memutar apa pun sama sekali. UI menampilkan pemberitahuan
 saat pembatasan tidak aktif.
+
+**Putar sekarang itu wewenang pengatur, bukan wewenang antrean.** Yang
+dilakukannya adalah menyela lagu yang sedang didengar seluruh kantor, jadi
+wewenangnya sama dengan play/pause — bukan sama dengan "antre". Lagu yang
+tersela ditandai **sudah diputar**, bukan dikembalikan ke antrean:
+mengembalikannya akan membuatnya mulai dari detik 0 lagi, dan mendengar ulang
+lagu dari awal lebih mengganggu daripada melewatinya.
 
 **Maju otomatis saat lagu habis TIDAK dikunci.** Itu dipicu browser conductor,
 bukan manusia. Kalau ikut dikunci, musik berhenti total begitu pengatur tidak
@@ -315,7 +340,7 @@ langkah**, bukan tiga puluh.
 ## Pengujian
 
 ```bash
-npm test         # 81 unit test: sinkronisasi, antrean, wewenang, lirik, PIN
+npm test         # 89 unit test: sinkronisasi, antrean, wewenang, lirik, PIN
 npm run build    # produksi + typecheck
 npm run db:check # validasi migration terhadap Postgres sungguhan (butuh Docker)
 npm run check:browser  # perilaku di browser sungguhan (butuh Chrome + dev server)
@@ -344,6 +369,17 @@ sama sekali**, jadi keduanya tidak bisa menangkap kesalahan SQL. Yang diperiksa:
 2. migration jalan ulang tanpa error (idempoten)
 3. `anon` hanya punya `SELECT`, `service_role` punya keempat hak
 4. `anon` benar-benar ditolak saat mencoba menulis
+5. `anon` tidak punya hak apa pun pada `app_settings` (tabel berisi PIN)
+6. `top_played_tracks` mengurutkan hasilnya **menurun** menurut jumlah
+   pemutaran, mengambil metadata dari pemutaran terbaru, dan tidak bocor antar
+   room
+
+Asersi nomor 6 sempat salah dan **hijau padahal tidak menguji apa pun**: versi
+pertamanya memakai `string_agg(... order by play_count desc)`, yang mengurutkan
+ulang hasilnya sendiri. Dibuktikan dengan membalik `order by count(*) desc`
+menjadi `asc` di dalam fungsinya — asersinya tetap lolos. Sekarang urutan baris
+dibaca apa adanya lewat `row_number() over ()`, dan uji negatif yang sama
+langsung gagal sebagaimana mestinya.
 
 Jalankan ini setiap kali menyentuh `0001_init.sql`.
 

@@ -2,10 +2,11 @@ import { getSupabaseAdmin } from "./supabase/server";
 import {
   SORT_STEP,
   computeInsertOrder,
+  frontInsertOrders,
   renumbered,
 } from "./sort-order";
 import { mayDeleteOwnItem } from "./queue-permissions";
-import type { QueueItem, RoomState, Track } from "./types";
+import type { PlaylistItem, QueueItem, RoomState, Track } from "./types";
 
 /**
  * Operasi tulis terhadap state room. HANYA untuk server (memakai service role).
@@ -412,6 +413,188 @@ async function renumberUpNext(roomId: string): Promise<void> {
       .eq("id", rows[index].id as string);
     if (updateError) throw updateError;
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Putar sekarang                                                      */
+/* ------------------------------------------------------------------ */
+
+/** Nomor urut terkecil di antara lagu yang belum diputar, atau null. */
+async function minUnplayedOrder(roomId: string): Promise<number | null> {
+  const { data, error } = await getSupabaseAdmin()
+    .from("queue_items")
+    .select("sort_order")
+    .eq("room_id", roomId)
+    .is("played_at", null)
+    .order("sort_order", { ascending: true })
+    .limit(1);
+  if (error) throw error;
+
+  const value = data?.[0]?.sort_order as number | undefined;
+  return typeof value === "number" ? value : null;
+}
+
+/**
+ * Menyisipkan beberapa lagu di DEPAN antrean lalu langsung memutar yang pertama.
+ *
+ * Inti dari "putar sekarang". Dua hal yang disengaja:
+ *
+ * 1. Lagu yang sudah diantre orang lain TIDAK dihapus — hanya bergeser ke
+ *    belakang. Di kantor, antrean itu milik bersama; menghapusnya tanpa bisa
+ *    dibatalkan terlalu merugikan.
+ *
+ * 2. Lagu yang sedang diputar ditandai SUDAH DIPUTAR, bukan dikembalikan ke
+ *    antrean. Mengembalikannya akan membuatnya mulai dari detik 0 lagi, dan
+ *    mendengar ulang lagu dari awal lebih mengganggu daripada melewatinya.
+ *    Perilakunya sama dengan menekan skip.
+ */
+async function insertFrontAndPlay(
+  roomId: string,
+  tracks: Track[],
+  addedBy: string,
+  addedByClientId: string | null,
+): Promise<RoomState> {
+  if (tracks.length === 0) {
+    throw new Error("Tidak ada lagu untuk diputar.");
+  }
+
+  const admin = getSupabaseAdmin();
+  const state = await loadState(roomId);
+
+  const orders = frontInsertOrders(
+    await minUnplayedOrder(roomId),
+    tracks.length,
+  );
+
+  const rows = tracks.map((track, index) => ({
+    room_id: roomId,
+    video_id: track.videoId,
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    duration_ms: track.durationMs,
+    thumbnail_url: track.thumbnailUrl,
+    added_by: addedBy,
+    added_by_client_id: addedByClientId,
+    sort_order: orders[index],
+  }));
+
+  // Mundur dengan mulus bila kolom kepemilikan belum ada, alasan yang sama
+  // seperti di addToQueue: urutan deploy tidak boleh mematikan fiturnya.
+  let { data: inserted, error: insertError } = await admin
+    .from("queue_items")
+    .insert(rows)
+    .select();
+
+  if (insertError?.code === "PGRST204") {
+    console.warn(
+      "[insertFrontAndPlay] Kolom added_by_client_id belum ada — jalankan " +
+        "ulang supabase/migrations/0001_init.sql.",
+    );
+    ({ data: inserted, error: insertError } = await admin
+      .from("queue_items")
+      .insert(rows.map(({ added_by_client_id: _ignored, ...rest }) => rest))
+      .select());
+  }
+
+  if (insertError) throw insertError;
+
+  const items = (inserted ?? []) as QueueItem[];
+  if (items.length === 0) throw new Error("Lagu gagal dimasukkan ke antrean.");
+
+  // Urutkan hasil insert menurut sort_order: urutan baris yang dikembalikan
+  // Postgres tidak dijamin sama dengan urutan yang dikirim.
+  items.sort((a, b) => a.sort_order - b.sort_order);
+
+  const outgoingId = state.current_item_id;
+
+  const newState = await commitState(roomId, state.version, {
+    current_item_id: items[0].id,
+    is_playing: true,
+    position_ms: 0,
+  });
+
+  // Ditandai SETELAH state berhasil ditulis, supaya permintaan yang kalah
+  // balapan tidak ikut mengubah riwayat.
+  if (outgoingId) {
+    const { error } = await admin
+      .from("queue_items")
+      .update({ played_at: nowIso() })
+      .eq("id", outgoingId);
+    if (error) throw error;
+  }
+
+  return newState;
+}
+
+/** Memutar satu lagu dari playlist sekarang. */
+export async function playTrackNow(
+  roomId: string,
+  playlistItemId: string,
+  addedBy: string,
+  addedByClientId: string | null,
+): Promise<RoomState> {
+  // Metadata dibaca dari DATABASE, bukan dari payload klien: tidak ada data
+  // lagu yang perlu dipercaya dari browser.
+  const { data, error } = await getSupabaseAdmin()
+    .from("playlist_items")
+    .select("*")
+    .eq("id", playlistItemId)
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error("Lagu playlist tidak ditemukan.");
+
+  const item = data as PlaylistItem;
+
+  return insertFrontAndPlay(
+    roomId,
+    [
+      {
+        videoId: item.video_id,
+        title: item.title,
+        artist: item.artist,
+        album: item.album,
+        durationMs: item.duration_ms,
+        thumbnailUrl: item.thumbnail_url,
+      },
+    ],
+    addedBy,
+    addedByClientId,
+  );
+}
+
+/** Memutar seisi playlist sekarang, dalam urutannya. */
+export async function playPlaylistNow(
+  roomId: string,
+  playlistId: string,
+  addedBy: string,
+  addedByClientId: string | null,
+): Promise<{ state: RoomState; added: number }> {
+  const { data, error } = await getSupabaseAdmin()
+    .from("playlist_items")
+    .select("*")
+    .eq("playlist_id", playlistId)
+    .order("sort_order", { ascending: true });
+  if (error) throw error;
+
+  const items = (data ?? []) as PlaylistItem[];
+  if (items.length === 0) throw new Error("Playlist ini masih kosong.");
+
+  const state = await insertFrontAndPlay(
+    roomId,
+    items.map((item) => ({
+      videoId: item.video_id,
+      title: item.title,
+      artist: item.artist,
+      album: item.album,
+      durationMs: item.duration_ms,
+      thumbnailUrl: item.thumbnail_url,
+    })),
+    addedBy,
+    addedByClientId,
+  );
+
+  return { state, added: items.length };
 }
 
 /* ------------------------------------------------------------------ */

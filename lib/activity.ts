@@ -30,6 +30,8 @@ export type ActivityAction =
   | "playlist_add_track"
   | "playlist_remove_track"
   | "playlist_enqueue"
+  | "play_now"
+  | "playlist_play_now"
   | "admin_login";
 
 type Entry = {

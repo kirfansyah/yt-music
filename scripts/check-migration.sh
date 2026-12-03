@@ -15,6 +15,8 @@
 #   3. hak akses persis sesuai rancangan: anon hanya SELECT
 #   4. anon benar-benar DITOLAK saat mencoba menulis
 #   5. anon TIDAK BISA membaca app_settings (tabel berisi PIN pengatur)
+#   6. top_played_tracks mengurutkan hasilnya dengan benar dan bisa dipanggil
+#      anon
 #
 # Butuh Docker. Pemakaian: npm run db:check
 
@@ -69,13 +71,13 @@ run_migration() {
   echo "$out" | grep -vi "notice:\|skipping" | sed 's/^/    /' || true
 }
 
-echo "==> [1/5] Migration di database kosong"
+echo "==> [1/6] Migration di database kosong"
 run_migration "migration gagal di database kosong"
 
-echo "==> [2/5] Migration dijalankan ulang (uji idempoten)"
+echo "==> [2/6] Migration dijalankan ulang (uji idempoten)"
 run_migration "migration tidak idempoten — gagal saat dijalankan kedua kali"
 
-echo "==> [3/5] Memeriksa hak akses"
+echo "==> [3/6] Memeriksa hak akses"
 GRANTS=$(psql_run -tAc "
   select grantee || '=' || string_agg(distinct privilege_type, ',' order by privilege_type)
   from information_schema.role_table_grants
@@ -93,7 +95,7 @@ if ! echo "$GRANTS" | grep -qx "service_role=DELETE,INSERT,SELECT,UPDATE"; then
   exit 1
 fi
 
-echo "==> [4/5] Memastikan anon ditolak saat menulis"
+echo "==> [4/6] Memastikan anon ditolak saat menulis"
 DENIED=$(psql_run -tAc "
   set role anon;
   insert into queue_items (room_id, video_id, title, duration_ms, sort_order)
@@ -105,7 +107,7 @@ if ! echo "$DENIED" | grep -qi "permission denied"; then
 fi
 echo "    anon ditolak sesuai harapan"
 
-echo "==> [5/5] Memastikan anon TIDAK BISA membaca PIN pengatur"
+echo "==> [5/6] Memastikan anon TIDAK BISA membaca PIN pengatur"
 
 # Asersi ini berdiri sendiri, TIDAK bisa digantikan oleh pemeriksaan [3/5].
 #
@@ -149,6 +151,80 @@ if ! psql_run -tAc "
   exit 1
 fi
 echo "    service_role tetap bisa membacanya"
+
+echo "==> [6/6] Memeriksa fungsi top_played_tracks"
+
+# Agregat ini dihitung di database, jadi `npm test` tidak bisa menyentuhnya
+# sama sekali. Yang diuji di sini bukan apakah fungsinya ADA, melainkan apakah
+# URUTANNYA benar — kalau terbalik, beranda akan memajang lagu yang paling
+# JARANG diputar dengan judul "Sering diputar di kantor", dan tidak ada yang
+# akan menyadarinya.
+psql_run -v ON_ERROR_STOP=1 -q >/dev/null <<'SQL'
+insert into rooms (id, name) values ('uji-rpc', 'Uji') on conflict do nothing;
+
+-- "sering" diputar tiga kali, "jarang" sekali.
+insert into queue_items
+  (room_id, video_id, title, artist, duration_ms, sort_order, played_at)
+values
+  ('uji-rpc','sering','Lagu Sering','A',1000,1,now() - interval '3 hour'),
+  ('uji-rpc','sering','Lagu Sering','A',1000,2,now() - interval '2 hour'),
+  ('uji-rpc','sering','JUDUL TERBARU','A',1000,3,now() - interval '1 hour'),
+  ('uji-rpc','jarang','Lagu Jarang','B',1000,4,now()),
+  -- Belum diputar: tidak boleh ikut terhitung.
+  ('uji-rpc','belum','Belum Pernah','C',1000,5,null);
+
+-- Room lain, untuk memastikan hasilnya tidak bocor antar room.
+insert into rooms (id, name) values ('uji-lain', 'Lain') on conflict do nothing;
+insert into queue_items
+  (room_id, video_id, title, artist, duration_ms, sort_order, played_at)
+values ('uji-lain','asing','Lagu Room Lain','D',1000,1,now());
+SQL
+
+# `set role` membuat psql mencetak baris "SET" lebih dulu, jadi hasil query
+# ada di baris TERAKHIR.
+#
+# row_number() over () dipakai untuk membaca urutan baris APA ADANYA dari
+# fungsinya. Versi pertama asersi ini memakai `string_agg(... order by
+# play_count desc)`, dan itu mengurutkan ulang hasilnya sendiri — sehingga
+# asersinya tetap hijau walau urutan di dalam fungsinya dibalik. Terbukti
+# dengan mengubah `order by count(*) desc` menjadi `asc`: lolos.
+TOP=$(psql_run -tAc "
+  set role anon;
+  select string_agg(video_id || ':' || play_count, ',' order by rn)
+  from (
+    select row_number() over () as rn, video_id, play_count
+    from top_played_tracks('uji-rpc', 12)
+  ) t;" 2>&1 | tail -n 1)
+
+if [ "$(echo "$TOP" | tr -d '[:space:]')" != "sering:3,jarang:1" ]; then
+  echo "GAGAL: urutan top_played_tracks tidak sesuai." >&2
+  echo "       Diharapkan 'sering:3,jarang:1', didapat: $TOP" >&2
+  exit 1
+fi
+echo "    anon bisa memanggilnya, urutannya menurun menurut jumlah pemutaran"
+
+# Metadata harus berasal dari pemutaran TERBARU, bukan baris sembarang.
+NEWEST=$(psql_run -tAc "
+  set role anon;
+  select title from top_played_tracks('uji-rpc', 12) where video_id='sering';"   | tail -n 1)
+
+if [ "$(echo "$NEWEST" | tr -d '[:space:]')" != "JUDULTERBARU" ]; then
+  echo "GAGAL: metadata tidak diambil dari pemutaran terbaru." >&2
+  echo "       Diharapkan 'JUDUL TERBARU', didapat: $NEWEST" >&2
+  exit 1
+fi
+echo "    metadata diambil dari pemutaran terbaru"
+
+# security invoker + RLS: fungsi ini tidak boleh jadi jalan membaca room lain.
+LEAK=$(psql_run -tAc "
+  set role anon;
+  select count(*) from top_played_tracks('uji-rpc', 12) where video_id='asing';"   | tail -n 1)
+
+if [ "$(echo "$LEAK" | tr -d '[:space:]')" != "0" ]; then
+  echo "GAGAL: hasil top_played_tracks bocor dari room lain." >&2
+  exit 1
+fi
+echo "    hasilnya tidak bocor antar room"
 
 echo
 echo "SEMUA PEMERIKSAAN MIGRATION LULUS"

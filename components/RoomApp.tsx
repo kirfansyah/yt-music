@@ -6,6 +6,7 @@ import { usePresence } from "@/hooks/usePresence";
 import { useServerClock } from "@/hooks/useServerClock";
 import { useSyncedPlayback } from "@/hooks/useSyncedPlayback";
 import { usePlaylists } from "@/hooks/usePlaylists";
+import { useRecommendations } from "@/hooks/useRecommendations";
 import { useActivity } from "@/hooks/useActivity";
 import {
   PANEL_WIDTH_DEFAULT,
@@ -23,6 +24,7 @@ import { AdminPinDialog } from "./AdminPinDialog";
 import { LyricsOverlay } from "./LyricsOverlay";
 import { MobileSheet } from "./MobileSheet";
 import { SetupNotice } from "./SetupNotice";
+import { HomeRecommendations } from "./HomeRecommendations";
 import { SearchResults } from "./SearchResults";
 import { Queue } from "./Queue";
 import { PlaylistPanel } from "./PlaylistPanel";
@@ -194,6 +196,23 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
       clearTimeout(timer);
     };
   }, [query]);
+
+  /*
+   * --- rekomendasi beranda ---
+   *
+   * Bibit radio diambil dari lagu yang sedang diputar, dan kalau belum ada,
+   * dari lagu terakhir yang pernah diputar. Tanpa cadangan dari riwayat, room
+   * yang sedang dijeda di awal hari tidak akan punya rak "mirip dengan" sama
+   * sekali.
+   */
+  const seedTrack = currentItem ?? history[0] ?? null;
+  const {
+    top: topTracks,
+    topError,
+    radio: radioTracks,
+    radioError,
+    loading: recommendationsLoading,
+  } = useRecommendations(roomId, seedTrack?.video_id ?? null);
 
   /* --- playlist --- */
   const {
@@ -512,6 +531,63 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
     [refreshPlaylists, showToast],
   );
 
+  /**
+   * Memutar seisi playlist SEKARANG, tanpa menunggu antrean.
+   *
+   * Lagu yang sudah diantre orang lain tidak dihapus — hanya bergeser ke
+   * belakang. Pesan toast-nya menyebut itu secara eksplisit, supaya pengatur
+   * tahu antrean kantor tetap utuh dan tidak perlu menebak.
+   */
+  const playPlaylistNow = useCallback(
+    async (playlistId: string) => {
+      setPlaylistBusy(true);
+      try {
+        const res = await fetch(`/api/playlists/${playlistId}`, {
+          method: "POST",
+          headers: clientHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ op: "playNow", roomId, nickname }),
+        });
+        if (!res.ok) throw new Error();
+        const { added } = (await res.json()) as { added: number };
+        showToast(`Memutar ${added} lagu — antrean lama digeser ke belakang`);
+      } catch {
+        showToast("Gagal memutar playlist");
+      } finally {
+        setPlaylistBusy(false);
+      }
+    },
+    [roomId, nickname, showToast, clientHeaders],
+  );
+
+  /** Memutar satu lagu playlist sekarang. */
+  const playPlaylistTrackNow = useCallback(
+    async (item: PlaylistItem) => {
+      setPlaylistBusy(true);
+      try {
+        const res = await fetch(`/api/playlists/${item.playlist_id}`, {
+          method: "POST",
+          headers: clientHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            op: "playTrackNow",
+            roomId,
+            nickname,
+            itemId: item.id,
+            // Hanya untuk riwayat aksi. Metadata lagu yang dipakai server
+            // dibaca dari database lewat itemId, bukan dari sini.
+            track: { title: item.title },
+          }),
+        });
+        if (!res.ok) throw new Error();
+        showToast(`Memutar "${item.title}"`);
+      } catch {
+        showToast("Gagal memutar lagu");
+      } finally {
+        setPlaylistBusy(false);
+      }
+    },
+    [roomId, nickname, showToast, clientHeaders],
+  );
+
   /** Memasukkan satu lagu dari playlist ke antrean room. */
   const enqueuePlaylistTrack = useCallback(
     async (item: PlaylistItem) => {
@@ -649,6 +725,8 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
         onLoadItems={loadItems}
         onRemoveItem={removeTrackFromPlaylist}
         onEnqueueTrack={enqueuePlaylistTrack}
+        onPlayNow={playPlaylistNow}
+        onPlayTrackNow={playPlaylistTrackNow}
         changeToken={playlistChangeToken}
       />
     );
@@ -827,6 +905,19 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
             </p>
           )}
 
+          {!query.trim() ? (
+            <HomeRecommendations
+              top={topTracks}
+              topError={topError}
+              radio={radioTracks}
+              radioError={radioError}
+              loading={recommendationsLoading}
+              seedTitle={seedTrack?.title ?? null}
+              pendingVideoIds={pendingVideoIds}
+              onAdd={addToQueue}
+              onSearch={setQuery}
+            />
+          ) : (
           <SearchResults
             tracks={tracks}
             loading={searching}
@@ -839,6 +930,7 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
             onAddToPlaylist={addTrackToPlaylist}
             onCreatePlaylist={createPlaylist}
           />
+          )}
         </main>
 
         {/* Kanan: antrean & playlist */}

@@ -5,6 +5,7 @@ import {
   MIN_GAP,
   SORT_STEP,
   computeInsertOrder,
+  frontInsertOrders,
   renumbered,
 } from "../lib/sort-order";
 
@@ -194,4 +195,71 @@ test("penomoran ulang menghasilkan jarak yang lega dan berurutan", () => {
   assert.equal(renumbered(0), 1000);
   assert.equal(renumbered(1), 2000);
   assert.ok(renumbered(1) > renumbered(0));
+});
+
+/* ------------------------------------------------------------------ */
+/* frontInsertOrders — untuk "putar sekarang"                          */
+/* ------------------------------------------------------------------ */
+
+test("antrean kosong: menyisipkan di depan dimulai dari nilai positif", () => {
+  const orders = frontInsertOrders(null, 1);
+  assert.equal(orders.length, 1);
+  assert.ok(orders[0] > 0, `harus positif, dapat ${orders[0]}`);
+});
+
+test("satu lagu disisipkan tepat di bawah nilai terkecil", () => {
+  assert.deepEqual(frontInsertOrders(1000, 1), [1000 - SORT_STEP]);
+});
+
+test("beberapa lagu: hasilnya MENAIK, jadi urutan playlist terjaga", () => {
+  // Kalau urutannya terbalik, seisi playlist akan terputar dari belakang.
+  const orders = frontInsertOrders(1000, 3);
+  assert.equal(orders.length, 3);
+  assert.deepEqual([...orders].sort((a, b) => a - b), orders);
+});
+
+test("semua nilai berada di bawah lagu yang sudah menunggu", () => {
+  const minOrder = 1000;
+  for (const value of frontInsertOrders(minOrder, 5)) {
+    assert.ok(value < minOrder, `${value} harus < ${minOrder}`);
+  }
+});
+
+test("jaraknya tepat satu SORT_STEP antar lagu", () => {
+  const orders = frontInsertOrders(5000, 4);
+  for (let i = 1; i < orders.length; i += 1) {
+    assert.equal(orders[i] - orders[i - 1], SORT_STEP);
+  }
+});
+
+test("nilai terkecil negatif tetap ditangani", () => {
+  // Berkali-kali putar-sekarang membuat nomor urut menuju negatif. Itu wajar
+  // untuk double precision, dan urutannya harus tetap benar.
+  const orders = frontInsertOrders(-2000, 2);
+  assert.deepEqual([...orders].sort((a, b) => a - b), orders);
+  for (const v of orders) assert.ok(v < -2000);
+});
+
+test("count nol atau negatif tidak menghasilkan apa pun", () => {
+  assert.deepEqual(frontInsertOrders(1000, 0), []);
+  assert.deepEqual(frontInsertOrders(1000, -3), []);
+});
+
+test("urutan playlist utuh setelah disisipkan ke daftar yang sudah ada", () => {
+  // Simulasi: antrean punya satu lagu milik orang lain di 1000.
+  // Playlist 3 lagu diputar sekarang; hasil akhir harus playlist dulu, baru
+  // lagu orang itu — dan lagu orang itu TIDAK hilang.
+  const existing = [{ id: "milik-arip", order: 1000 }];
+  const playlist = ["lagu-1", "lagu-2", "lagu-3"];
+  const orders = frontInsertOrders(1000, playlist.length);
+
+  const merged = [
+    ...playlist.map((id, i) => ({ id, order: orders[i] })),
+    ...existing,
+  ].sort((a, b) => a.order - b.order);
+
+  assert.deepEqual(
+    merged.map((m) => m.id),
+    ["lagu-1", "lagu-2", "lagu-3", "milik-arip"],
+  );
 });

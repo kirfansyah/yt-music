@@ -489,3 +489,124 @@ export async function fetchLyrics(videoId: string): Promise<Lyrics | null> {
     source: extractSource(plainJson),
   };
 }
+
+/* ------------------------------------------------------------------ */
+/* Radio — lagu yang mirip dengan sebuah lagu                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Membaca satu playlistPanelVideoRenderer menjadi Track.
+ *
+ * Bentuknya BERBEDA dari hasil pencarian: tidak ada flexColumns, melainkan
+ * `title`, `longBylineText`, dan `lengthText` sebagai field terpisah. Jadi
+ * `parseItem` tidak bisa dipakai di sini meski keluarannya sama.
+ *
+ * Bentuk yang terverifikasi langsung dari respons /next:
+ *   title         -> { runs: [{ text: "Jatuh Suka" }] }
+ *   longBylineText-> [artis(pageType ARTIST), " • ", album(ALBUM), " • ", "2022"]
+ *   lengthText    -> { runs: [{ text: "3:55" }] }
+ *   thumbnail     -> thumbnails terbesar 544x544
+ */
+function parsePanelItem(item: Json): Track | null {
+  const videoId = item["videoId"];
+  if (typeof videoId !== "string" || !videoId) return null;
+
+  const titleRuns =
+    ((item["title"] as Json | undefined)?.["runs"] as Run[] | undefined) ?? [];
+  const title = joinRuns(titleRuns).trim();
+  if (!title) return null;
+
+  const bylineRuns =
+    ((item["longBylineText"] as Json | undefined)?.["runs"] as
+      | Run[]
+      | undefined) ?? [];
+
+  const artists: string[] = [];
+  let album: string | null = null;
+  const plain: string[] = [];
+
+  for (const run of bylineRuns) {
+    const text = (run.text ?? "").trim();
+    if (!text || text === "•") continue;
+
+    const pageType = pageTypeOf(run);
+    if (pageType === "MUSIC_PAGE_TYPE_ARTIST") artists.push(text);
+    else if (pageType === "MUSIC_PAGE_TYPE_ALBUM") album = text;
+    else plain.push(text);
+  }
+
+  // Hanya artis yang punya cadangan posisional. Album TIDAK: run tanpa
+  // pageType di sini biasanya tahun rilis ("2022"), dan menampilkan "2022"
+  // sebagai nama album lebih buruk daripada tidak menampilkan album.
+  if (artists.length === 0 && plain.length > 0) artists.push(plain[0]);
+
+  const lengthRuns =
+    ((item["lengthText"] as Json | undefined)?.["runs"] as Run[] | undefined) ??
+    [];
+  const lengthText = joinRuns(lengthRuns).trim();
+
+  const thumbs = (
+    ((item["thumbnail"] as Json | undefined)?.["thumbnails"] as
+      | Json[]
+      | undefined) ?? []
+  ).filter((t) => typeof t["url"] === "string");
+
+  const best =
+    thumbs.length > 0
+      ? thumbs.reduce((a, b) =>
+          ((b["width"] as number) ?? 0) > ((a["width"] as number) ?? 0) ? b : a,
+        )
+      : null;
+
+  return {
+    videoId,
+    title,
+    artist: artists.join(", "),
+    album,
+    durationMs: DURATION_RE.test(lengthText)
+      ? parseDurationToMs(lengthText)
+      : 0,
+    thumbnailUrl: best ? upscaleThumbnail(best["url"] as string) : null,
+  };
+}
+
+/**
+ * Lagu-lagu yang mirip dengan `videoId`, dari radio YT Music.
+ *
+ * `RDAMVM` + videoId adalah id playlist radio untuk sebuah lagu; endpoint
+ * /next mengembalikan panel antreannya. Lagu bibitnya sendiri selalu berada di
+ * posisi pertama dan dibuang dari hasil — menampilkan lagu yang sedang diputar
+ * sebagai "mirip dengan lagu ini" tidak ada gunanya.
+ *
+ * Mengembalikan daftar kosong (bukan melempar) bila YouTube tidak menjawab:
+ * rekomendasi adalah pelengkap, dan beranda tidak boleh rusak karena rak
+ * tambahan gagal dimuat.
+ */
+export async function fetchRadio(
+  videoId: string,
+  limit = 20,
+): Promise<Track[]> {
+  if (!videoId) return [];
+
+  const json = await innertubePost(
+    INNERTUBE_NEXT_URL,
+    innertubeBody(
+      { clientName: "WEB_REMIX", clientVersion: ytmusicClientVersion() },
+      { videoId, playlistId: `RDAMVM${videoId}`, isAudioOnly: true },
+    ),
+  );
+  if (!json) return [];
+
+  const seen = new Set<string>([videoId]);
+  const tracks: Track[] = [];
+
+  for (const item of collectByKey(json, "playlistPanelVideoRenderer")) {
+    const track = parsePanelItem(item);
+    if (!track || seen.has(track.videoId)) continue;
+    seen.add(track.videoId);
+    tracks.push(track);
+    if (tracks.length >= limit) break;
+  }
+
+  return tracks;
+}

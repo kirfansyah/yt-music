@@ -5,6 +5,7 @@ import {
   enqueuePlaylist,
   removeTrackFromPlaylist,
 } from "@/lib/playlists";
+import { playPlaylistNow, playTrackNow } from "@/lib/room";
 import { errorResponse, readJson, sanitizeNickname } from "@/lib/api-helpers";
 import { isAdminRequest, requireAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/activity";
@@ -18,7 +19,7 @@ type Params = { params: Promise<{ playlistId: string }> };
 const CLIENT_ID_HEADER = "x-client-id";
 
 type Body = {
-  op?: "addTrack" | "removeTrack" | "enqueue";
+  op?: "addTrack" | "removeTrack" | "enqueue" | "playTrackNow" | "playNow";
   track?: Track;
   itemId?: string;
   roomId?: string;
@@ -39,6 +40,7 @@ const logIfRoom = (
  * Penjagaannya PER-OPERASI, bukan satu untuk seluruh route:
  *
  *   addTrack / removeTrack  -> pengatur (mengubah isi koleksi bersama)
+ *   playTrackNow / playNow  -> pengatur (menyela lagu yang sedang diputar)
  *   enqueue                 -> SEMUA ORANG
  *
  * `enqueue` dibiarkan terbuka karena hasilnya adalah menambah lagu ke antrean,
@@ -129,6 +131,75 @@ export async function POST(request: Request, { params }: Params) {
         });
 
         return NextResponse.json({ added });
+      }
+
+      /*
+       * Dua operasi di bawah MENYELA lagu yang sedang diputar untuk semua
+       * orang di kantor, jadi wewenangnya sama dengan play/pause — bukan
+       * sama dengan enqueue. Penjagaannya di server; menyembunyikan
+       * tombolnya saja tidak menghalangi siapa pun memanggil endpoint ini
+       * langsung.
+       */
+      case "playTrackNow": {
+        const denied = await requireAdmin();
+        if (denied) return denied;
+
+        if (!body.roomId || !body.itemId) {
+          return NextResponse.json(
+            { error: "Field roomId dan itemId wajib ada." },
+            { status: 400 },
+          );
+        }
+
+        const clientId =
+          request.headers.get(CLIENT_ID_HEADER)?.trim().slice(0, 64) || null;
+
+        const state = await playTrackNow(
+          body.roomId,
+          body.itemId,
+          sanitizeNickname(body.nickname),
+          clientId,
+        );
+
+        logActivity(body.roomId, {
+          actor: sanitizeNickname(body.nickname),
+          isAdmin: true,
+          action: "play_now",
+          detail: body.track?.title ?? null,
+        });
+
+        return NextResponse.json({ state });
+      }
+
+      case "playNow": {
+        const denied = await requireAdmin();
+        if (denied) return denied;
+
+        if (!body.roomId) {
+          return NextResponse.json(
+            { error: "Field roomId wajib ada." },
+            { status: 400 },
+          );
+        }
+
+        const clientId =
+          request.headers.get(CLIENT_ID_HEADER)?.trim().slice(0, 64) || null;
+
+        const { state, added } = await playPlaylistNow(
+          body.roomId,
+          playlistId,
+          sanitizeNickname(body.nickname),
+          clientId,
+        );
+
+        logActivity(body.roomId, {
+          actor: sanitizeNickname(body.nickname),
+          isAdmin: true,
+          action: "playlist_play_now",
+          detail: `${added} lagu`,
+        });
+
+        return NextResponse.json({ state, added });
       }
 
       default:

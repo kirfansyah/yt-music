@@ -5,6 +5,7 @@ import { formatDuration } from "@/lib/format";
 import {
   AddIcon,
   BackIcon,
+  PlayIcon,
   PlaylistIcon,
   TrashIcon,
 } from "./Icons";
@@ -32,6 +33,15 @@ type Props = {
   onRemoveItem: (itemId: string) => Promise<void>;
   /** Menambahkan satu lagu dari playlist ke antrean room. */
   onEnqueueTrack: (item: PlaylistItem) => Promise<void>;
+  /**
+   * Memutar sekarang, menyela lagu yang sedang berjalan. Hanya pengatur.
+   *
+   * Tombolnya disembunyikan dari non-pengatur, tetapi yang menegakkan aturan
+   * ini adalah server (`requireAdmin` pada op playNow/playTrackNow) — tombol
+   * yang hilang tidak menghalangi siapa pun memanggil endpoint-nya langsung.
+   */
+  onPlayNow: (playlistId: string) => Promise<void>;
+  onPlayTrackNow: (item: PlaylistItem) => Promise<void>;
   /**
    * Naik setiap kali ada kabar perubahan playlist dari realtime.
    *
@@ -62,6 +72,8 @@ export function PlaylistPanel(props: Props) {
         onRemoveItem={props.onRemoveItem}
         onEnqueueTrack={props.onEnqueueTrack}
         onEnqueueAll={() => props.onEnqueue(openPlaylist.id)}
+        onPlayTrackNow={props.onPlayTrackNow}
+        onPlayAllNow={() => props.onPlayNow(openPlaylist.id)}
         isAdmin={props.isAdmin}
         changeToken={props.changeToken}
       />
@@ -83,6 +95,7 @@ function PlaylistList({
   isAdmin,
   onCreate,
   onEnqueue,
+  onPlayNow,
   onDelete,
   onOpen,
 }: Props & { onOpen: (id: string) => void }) {
@@ -179,6 +192,22 @@ function PlaylistList({
               {isAdmin && (
               <button
                 type="button"
+                disabled={busy || playlist.itemCount === 0}
+                onClick={() => void onPlayNow(playlist.id)}
+                title={
+                  playlist.itemCount === 0
+                    ? "Playlist masih kosong"
+                    : "Putar playlist ini sekarang"
+                }
+                className="flex-none rounded-full bg-[var(--color-accent)] p-1.5 text-white transition hover:brightness-110 disabled:opacity-40"
+              >
+                <PlayIcon className="h-3.5 w-3.5" />
+              </button>
+              )}
+
+              {isAdmin && (
+              <button
+                type="button"
                 title="Hapus playlist"
                 onClick={() => onDelete(playlist.id)}
                 className="flex-none rounded-full p-1.5 text-[var(--color-muted)] opacity-0 transition hover:bg-[var(--color-surface-3)] hover:text-[var(--color-accent)] group-hover:opacity-100"
@@ -206,6 +235,8 @@ function PlaylistDetail({
   onRemoveItem,
   onEnqueueTrack,
   onEnqueueAll,
+  onPlayTrackNow,
+  onPlayAllNow,
   isAdmin,
   changeToken,
 }: {
@@ -218,6 +249,8 @@ function PlaylistDetail({
   onRemoveItem: Props["onRemoveItem"];
   onEnqueueTrack: Props["onEnqueueTrack"];
   onEnqueueAll: () => void;
+  onPlayTrackNow: Props["onPlayTrackNow"];
+  onPlayAllNow: () => void;
 }) {
   const [items, setItems] = useState<PlaylistItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -273,6 +306,18 @@ function PlaylistDetail({
         >
           Antre semua
         </button>
+
+        {isAdmin && (
+          <button
+            type="button"
+            disabled={busy || !items || items.length === 0}
+            onClick={onPlayAllNow}
+            title="Putar playlist ini sekarang"
+            className="flex-none rounded-full bg-[var(--color-accent)] p-1.5 text-white transition hover:brightness-110 disabled:opacity-40"
+          >
+            <PlayIcon className="h-3.5 w-3.5" />
+          </button>
+        )}
       </div>
 
       {error && (
@@ -323,6 +368,18 @@ function PlaylistDetail({
               <span className="flex-none text-xs tabular-nums text-[var(--color-muted)]">
                 {formatDuration(item.duration_ms)}
               </span>
+
+              {isAdmin && (
+              <button
+                type="button"
+                title="Putar lagu ini sekarang"
+                disabled={busy}
+                onClick={() => void onPlayTrackNow(item)}
+                className="flex-none rounded-full p-1.5 text-[var(--color-muted)] opacity-0 transition hover:bg-[var(--color-surface-3)] hover:text-[var(--color-accent)] group-hover:opacity-100 disabled:opacity-30"
+              >
+                <PlayIcon className="h-3.5 w-3.5" />
+              </button>
+              )}
 
               <button
                 type="button"

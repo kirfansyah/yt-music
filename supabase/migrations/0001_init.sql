@@ -337,3 +337,56 @@ on conflict (id) do nothing;
 insert into room_state (room_id)
 values ('kantor')
 on conflict (room_id) do nothing;
+
+-- ---------------------------------------------------------------------
+-- Rekomendasi: lagu yang paling sering diputar di room
+-- ---------------------------------------------------------------------
+-- Dihitung DI DATABASE, bukan di browser.
+--
+-- Awalnya agregat ini dicoba lewat PostgREST langsung dari klien, dan
+-- ditolak dengan PGRST123 — PostgREST tidak menerima fungsi agregat di
+-- parameter `select`. Pilihan lainnya adalah menarik seluruh queue_items ke
+-- browser lalu menghitung di sana, dan itu berarti setiap PC mengunduh
+-- seluruh riwayat pemutaran kantor hanya untuk menampilkan dua belas kartu.
+--
+-- Metadata diambil dari pemutaran TERBARU per lagu, bukan baris sembarang,
+-- supaya judul dan artisnya konsisten kalau sebuah lagu pernah masuk antrean
+-- dengan metadata yang sedikit berbeda.
+--
+-- `security invoker` dipakai dengan sengaja: fungsi ini berjalan dengan hak
+-- pemanggil, sehingga RLS tetap berlaku dan fungsi ini tidak menjadi jalan
+-- pintas untuk membaca riwayat room lain.
+create or replace function top_played_tracks(p_room_id text, p_limit int default 12)
+returns table (
+  video_id text,
+  title text,
+  artist text,
+  album text,
+  duration_ms int,
+  thumbnail_url text,
+  play_count bigint
+)
+language sql
+stable
+security invoker
+set search_path = public
+as $$
+  select
+    q.video_id,
+    (array_agg(q.title         order by q.played_at desc))[1],
+    (array_agg(q.artist        order by q.played_at desc))[1],
+    (array_agg(q.album         order by q.played_at desc))[1],
+    (array_agg(q.duration_ms   order by q.played_at desc))[1],
+    (array_agg(q.thumbnail_url order by q.played_at desc))[1],
+    count(*)
+  from queue_items q
+  where q.room_id = p_room_id
+    and q.played_at is not null
+  group by q.video_id
+  order by count(*) desc, max(q.played_at) desc
+  limit least(greatest(coalesce(p_limit, 12), 1), 50);
+$$;
+
+-- Dipanggil langsung dari browser (anon key), sejalan dengan jalur BACA di
+-- atas: pembacaan tidak melewati Vercel.
+grant execute on function top_played_tracks(text, int) to anon, service_role;

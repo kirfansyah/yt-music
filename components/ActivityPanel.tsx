@@ -23,6 +23,8 @@ const LABELS: Record<string, string> = {
   playlist_add_track: "menyimpan ke playlist",
   playlist_remove_track: "mengeluarkan lagu dari playlist",
   playlist_enqueue: "memasukkan playlist ke antrean",
+  play_now: "memutar langsung",
+  playlist_play_now: "memutar playlist langsung",
   admin_login: "masuk sebagai pengatur",
 };
 

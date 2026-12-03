@@ -56,3 +56,38 @@ export function computeInsertOrder(
 export function renumbered(index: number): number {
   return (index + 1) * SORT_STEP;
 }
+
+/**
+ * Nomor urut untuk menyisipkan `count` lagu DI DEPAN semua yang sudah ada.
+ *
+ * Dipakai oleh "putar sekarang": lagu yang dipilih harus langsung diputar tanpa
+ * menunggu, tetapi lagu yang sudah diantre orang lain TIDAK boleh hilang —
+ * cukup bergeser ke belakang.
+ *
+ * Hasilnya MENAIK dan semuanya di bawah `minOrder`, sehingga urutan playlist
+ * terjaga apa adanya. Kalau urutannya terbalik, seisi playlist akan terputar
+ * dari belakang — kesalahan yang tidak kelihatan sampai ada yang
+ * mendengarkannya.
+ *
+ * `minOrder` null berarti belum ada lagu yang menunggu, jadi mulai dari
+ * SORT_STEP seperti antrean baru.
+ */
+export function frontInsertOrders(
+  minOrder: number | null,
+  count: number,
+): number[] {
+  if (count <= 0) return [];
+
+  const base =
+    minOrder === null || !Number.isFinite(minOrder)
+      ? (count + 1) * SORT_STEP
+      : minOrder;
+
+  const orders: number[] = [];
+  for (let i = 0; i < count; i += 1) {
+    // i = 0 menjadi yang terjauh di bawah base, jadi lagu pertama playlist
+    // tetap yang paling awal.
+    orders.push(base - (count - i) * SORT_STEP);
+  }
+  return orders;
+}
