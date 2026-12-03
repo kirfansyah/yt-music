@@ -5,9 +5,10 @@ import {
   cookieOptions,
   isAdminRequest,
   issueToken,
+  requireAdmin,
   verifyPin,
 } from "@/lib/auth";
-import { setRoomPin } from "@/lib/admin-pin";
+import { clearRoomPin, setRoomPin } from "@/lib/admin-pin";
 import { errorResponse, readJson, sanitizeNickname } from "@/lib/api-helpers";
 import { isValidRoomId } from "@/lib/room-id";
 import { logActivity } from "@/lib/activity";
@@ -106,7 +107,13 @@ export async function POST(request: Request, { params }: Params) {
   return response;
 }
 
-type PutBody = { oldPin?: string; newPin?: string; nickname?: string };
+type PutBody = {
+  oldPin?: string;
+  newPin?: string;
+  nickname?: string;
+  /** "entry" mengganti PIN MASUK, bukan PIN pengatur. */
+  kind?: "admin" | "entry";
+};
 
 /**
  * PUT — mengganti PIN room ini.
@@ -123,6 +130,44 @@ export async function PUT(request: Request, { params }: Params) {
 
   const body = await readJson<PutBody>(request);
   const newPin = typeof body?.newPin === "string" ? body.newPin.trim() : "";
+  const kind = body?.kind === "entry" ? "entry" : "admin";
+
+  /*
+   * Mengganti PIN MASUK hanya butuh wewenang pengatur, bukan PIN masuk lama.
+   *
+   * Alasannya: pengatur adalah pemilik room, dan PIN masuk memang dibagikan
+   * ke banyak orang — meminta PIN yang sudah tersebar sebagai bukti identitas
+   * tidak membuktikan apa pun. Yang tetap dijaga ketat adalah PIN PENGATUR,
+   * yang hanya dipegang satu orang.
+   */
+  if (kind === "entry") {
+    const denied = await requireAdmin(roomId);
+    if (denied) return denied;
+
+    if (newPin && (newPin.length < PIN_MIN || newPin.length > PIN_MAX)) {
+      return NextResponse.json(
+        { error: `PIN masuk harus ${PIN_MIN}–${PIN_MAX} karakter.` },
+        { status: 400 },
+      );
+    }
+
+    try {
+      // newPin kosong = mencabut PIN masuk, room kembali terbuka.
+      if (newPin) await setRoomPin(roomId, newPin, "entry");
+      else await clearRoomPin(roomId, "entry");
+
+      logActivity(roomId, {
+        actor: sanitizeNickname(body?.nickname),
+        isAdmin: true,
+        action: "admin_pin_change",
+        detail: newPin ? "PIN masuk dipasang" : "PIN masuk dicabut",
+      });
+
+      return NextResponse.json({ ok: true, entryRequired: Boolean(newPin) });
+    } catch (error) {
+      return errorResponse(error, "room:admin:PUT:entry");
+    }
+  }
 
   if (newPin.length < PIN_MIN || newPin.length > PIN_MAX) {
     return NextResponse.json(

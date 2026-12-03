@@ -6,6 +6,7 @@ import { resolveDropNeighbours, type DropPosition } from "@/lib/queue-order";
 import { DownIcon, GripIcon, TrashIcon, UpIcon } from "./Icons";
 import { AddToPlaylistButton } from "./AddToPlaylistButton";
 import { trackFromQueueItem } from "@/lib/track";
+import { TRACK_MIME, decodeTrack, isTrackDrag } from "@/lib/dnd";
 import type { PlaylistWithCount } from "@/hooks/usePlaylists";
 import type { Track } from "@/lib/types";
 import type { QueueItem } from "@/lib/types";
@@ -40,6 +41,8 @@ type Props = {
   playlists: PlaylistWithCount[];
   onAddToPlaylist: (playlistId: string, track: Track) => Promise<void>;
   onCreatePlaylist: (name: string) => Promise<string | null>;
+  /** Lagu yang dijatuhkan dari beranda masuk ke akhir antrean. */
+  onAddTrack: (track: Track) => void;
 };
 
 type DropTarget = { id: string; position: DropPosition };
@@ -55,9 +58,15 @@ export function Queue({
   playlists,
   onAddToPlaylist,
   onCreatePlaylist,
+  onAddTrack,
 }: Props) {
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+
+  /** Sorotan saat lagu dari beranda melayang di atas panel ini. */
+  const [trackOver, setTrackOver] = useState(false);
+  /** Sorotan tempat sampah. */
+  const [trashOver, setTrashOver] = useState(false);
 
   const ids = upNext.map((item) => item.id);
 
@@ -87,7 +96,27 @@ export function Queue({
   const clearDrag = useCallback(() => {
     setDraggingId(null);
     setDropTarget(null);
+    setTrackOver(false);
+    setTrashOver(false);
   }, []);
+
+  /**
+   * Menerima lagu yang diseret dari beranda.
+   *
+   * Dipisah dari handleDrop untuk menata urutan: keduanya memakai jenis muatan
+   * yang berbeda, dan mencampurnya akan membuat salah satu dibaca sebagai yang
+   * lain.
+   */
+  const handleTrackDrop = useCallback(
+    (event: React.DragEvent) => {
+      const track = decodeTrack(event.dataTransfer.getData(TRACK_MIME));
+      setTrackOver(false);
+      if (!track) return;
+      event.preventDefault();
+      onAddTrack(track);
+    },
+    [onAddTrack],
+  );
 
   const handleDragOver = useCallback(
     (event: React.DragEvent<HTMLLIElement>, itemId: string) => {
@@ -114,30 +143,105 @@ export function Queue({
   const handleDrop = useCallback(
     (event: React.DragEvent<HTMLLIElement>, targetId: string) => {
       event.preventDefault();
+
+      // Lagu dari beranda yang dijatuhkan tepat di atas sebuah baris tetap
+      // masuk ke antrean, bukan dibaca sebagai penataan urutan.
+      if (isTrackDrag(event.dataTransfer)) {
+        handleTrackDrop(event);
+        clearDrag();
+        return;
+      }
+
       const itemId =
         draggingId || event.dataTransfer.getData("text/plain") || null;
       const position = dropTarget?.position ?? "before";
       clearDrag();
       if (itemId) move(itemId, targetId, position);
     },
-    [draggingId, dropTarget, clearDrag, move],
+    [draggingId, dropTarget, clearDrag, move, handleTrackDrop],
   );
 
   const isEmpty = !currentItem && upNext.length === 0 && history.length === 0;
 
   if (isEmpty) {
     return (
-      <div className="px-2 py-10 text-center">
+      <div
+      /*
+        Seluruh panel menerima lagu yang diseret dari beranda.
+
+        Sorotannya dinyalakan dari `dragover` lewat isTrackDrag, yang membaca
+        DAFTAR JENIS muatan — `getData` memang tidak bisa dibaca saat dragover
+        demi keamanan, jadi jenisnya yang dipakai untuk tahu ini lagu atau
+        bukan.
+      */
+      onDragOver={(event) => {
+        if (!isTrackDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        setTrackOver(true);
+      }}
+      onDragLeave={(event) => {
+        // Hanya saat benar-benar keluar dari panel, bukan saat berpindah
+        // antar anaknya — kalau tidak, sorotannya berkedip-kedip.
+        if (!event.currentTarget.contains(event.relatedTarget as Node)) {
+          setTrackOver(false);
+        }
+      }}
+      onDrop={handleTrackDrop}
+        className={`rounded-xl px-2 py-10 text-center transition ${
+          trackOver
+            ? "bg-[var(--color-accent)]/10 ring-2 ring-[var(--color-accent)]"
+            : ""
+        }`}
+      >
         <p className="mb-1 text-sm font-medium">Antrean masih kosong</p>
         <p className="text-xs leading-relaxed text-[var(--color-muted)]">
-          Cari lagu lalu tekan Antre. Semua yang bergabung akan ikut mendengar.
+          Cari lagu lalu tekan Antre — atau seret kartu lagu dari beranda ke
+          sini. Semua yang bergabung akan ikut mendengar.
         </p>
       </div>
     );
   }
 
   return (
-    <div className="space-y-6">
+    <div
+      /*
+        Seluruh panel menerima lagu yang diseret dari beranda.
+
+        Sorotannya dinyalakan dari `dragover` lewat isTrackDrag, yang membaca
+        DAFTAR JENIS muatan — `getData` memang tidak bisa dibaca saat dragover
+        demi keamanan, jadi jenisnya yang dipakai untuk tahu ini lagu atau
+        bukan.
+      */
+      onDragOver={(event) => {
+        if (!isTrackDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        setTrackOver(true);
+      }}
+      onDragLeave={(event) => {
+        // Hanya saat benar-benar keluar dari panel, bukan saat berpindah
+        // antar anaknya — kalau tidak, sorotannya berkedip-kedip.
+        if (!event.currentTarget.contains(event.relatedTarget as Node)) {
+          setTrackOver(false);
+        }
+      }}
+      onDrop={handleTrackDrop}
+      /*
+        `min-h-full` supaya zona lepas menutupi SELURUH tinggi panel, bukan
+        hanya setinggi daftarnya.
+        
+        Tanpa itu, ruang kosong di bawah daftar bukan milik komponen ini —
+        terukur langsung: lagu yang dijatuhkan di sana mengenai pembungkus
+        panel dan tidak terjadi apa-apa. Padahal ruang kosong itulah tempat
+        paling wajar untuk melepas sesuatu "ke antrean".
+      */
+      className={`min-h-full space-y-6 rounded-xl transition ${
+        trackOver
+          ? "bg-[var(--color-accent)]/10 ring-2 ring-[var(--color-accent)]"
+          : ""
+      }`}
+    >
       {currentItem && (
         <section>
           <h3 className="mb-2 px-2 text-xs font-semibold tracking-wide text-[var(--color-muted)] uppercase">
@@ -284,6 +388,43 @@ export function Queue({
             })}
           </ul>
         </section>
+      )}
+
+      {/*
+        Area tempat sampah, muncul HANYA selagi baris antrean diseret.
+
+        Sengaja bukan "dilepas di mana saja di luar daftar": batal-seret dan
+        lepasan tidak sengaja terjadi terus-menerus, sementara pengeluaran lagu
+        dari antrean tidak bisa dibatalkan. Dengan sasaran khusus, niatnya
+        jelas.
+
+        Penghapusannya tetap lewat onRemove yang sudah ada, jadi aturan
+        mayDeleteOwnItem dan pencatatan riwayat berlaku apa adanya — menyeret
+        tidak memberi wewenang yang tidak dimiliki lewat tombol.
+      */}
+      {draggingId && (
+        <div
+          onDragOver={(event) => {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "move";
+            setTrashOver(true);
+          }}
+          onDragLeave={() => setTrashOver(false)}
+          onDrop={(event) => {
+            event.preventDefault();
+            const id = draggingId;
+            clearDrag();
+            if (id) onRemove(id);
+          }}
+          className={`flex items-center justify-center gap-2 rounded-xl border-2 border-dashed px-3 py-5 text-xs font-medium transition ${
+            trashOver
+              ? "border-[var(--color-accent)] bg-[var(--color-accent)]/15 text-[var(--color-accent)]"
+              : "border-[var(--color-line)] text-[var(--color-muted)]"
+          }`}
+        >
+          <TrashIcon className="h-4 w-4" />
+          Lepas di sini untuk mengeluarkan dari antrean
+        </div>
       )}
 
       {history.length > 0 && (

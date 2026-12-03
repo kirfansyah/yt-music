@@ -15,8 +15,10 @@ import {
   getClientId,
   getStoredNickname,
   getStoredPanelWidth,
+  getStoredStage,
   storeNickname,
   storePanelWidth,
+  storeStage,
 } from "@/lib/nickname";
 import { mayDeleteOwnItem } from "@/lib/queue-permissions";
 import { getPublicConfigError } from "@/lib/config";
@@ -29,6 +31,7 @@ import { OnlineList } from "./OnlineList";
 import { SoundPanel } from "./SoundPanel";
 import { DonateDialog } from "./DonateDialog";
 import { TvMode } from "./TvMode";
+import { VideoStage } from "./VideoStage";
 import { LyricsPanel } from "./LyricsPanel";
 import { MobileSheet } from "./MobileSheet";
 import { SetupNotice } from "./SetupNotice";
@@ -37,9 +40,12 @@ import { SearchResults } from "./SearchResults";
 import { Queue } from "./Queue";
 import { PlaylistPanel } from "./PlaylistPanel";
 import { ActivityPanel } from "./ActivityPanel";
+import { ChatPanel } from "./ChatPanel";
 import { PlayerBar } from "./player/PlayerBar";
 import {
   ActivityIcon,
+  ChatIcon,
+  CloseIcon,
   HeartIcon,
   KeyIcon,
   PlaylistIcon,
@@ -51,10 +57,11 @@ import {
 } from "./Icons";
 import { useRouter } from "next/navigation";
 import type { PlaylistItem, QueueItem, Track } from "@/lib/types";
+import type { StageMode } from "@/lib/nickname";
 
 const SEARCH_DEBOUNCE_MS = 350;
 
-type Tab = "queue" | "playlists" | "activity";
+type Tab = "queue" | "playlists" | "activity" | "chat";
 
 type RoomProps = {
   roomId: string;
@@ -68,6 +75,8 @@ type RoomProps = {
   isAdmin: boolean;
   /** false berarti PIN pengatur belum diset, jadi pembatasan tidak aktif. */
   adminEnabled: boolean;
+  /** Room ini mengunci pintunya untuk pendengar. */
+  entryRequired: boolean;
 };
 
 export function RoomApp(props: RoomProps) {
@@ -79,7 +88,13 @@ export function RoomApp(props: RoomProps) {
   return <RoomInner {...props} />;
 }
 
-function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
+function RoomInner({
+  roomId,
+  roomName,
+  isAdmin,
+  adminEnabled,
+  entryRequired,
+}: RoomProps) {
   const router = useRouter();
   /* --- identitas --- */
   const [nickname, setNickname] = useState<string | null>(null);
@@ -95,6 +110,21 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
 
   /** Dipakai pintasan "/" untuk melompat ke kotak pencarian. */
   const searchRef = useRef<HTMLInputElement>(null);
+
+  /** Video atau lirik di area utama. Lokal per PC. */
+  const [stage, setStageState] = useState<StageMode>("video");
+
+  useEffect(() => {
+    setStageState(getStoredStage());
+  }, []);
+
+  const setStage = useCallback((mode: StageMode) => {
+    setStageState(mode);
+    storeStage(mode);
+    // Lirik dan video berbagi area yang sama, jadi memilih salah satunya
+    // otomatis menutup yang lain.
+    setLyricsOpen(mode === "lyrics");
+  }, []);
 
   /**
    * Lebar panel kanan, bisa digeser dan tersimpan LOKAL per PC.
@@ -158,6 +188,10 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
     currentItem,
     serverNow,
     isConductor,
+    // Urutan peserta menentukan giliran memajukan antrean saat lagu habis.
+    // Semua klien menghitung urutan yang sama, jadi gilirannya tidak bentrok.
+    participantIds: participants.map((p) => p.clientId),
+    clientId,
     joined,
     nickname,
   });
@@ -753,6 +787,15 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
   const isPlaying = state?.is_playing ?? false;
 
   /*
+   * Video ditampilkan hanya saat benar-benar dilihat: mode video dipilih, ada
+   * lagu aktif, dan area utama tidak sedang dipakai hasil pencarian.
+   *
+   * Di luar itu host tetap terpasang — hanya digeser ke luar layar — supaya
+   * pemutarannya tidak pernah terputus.
+   */
+  const tampilVideo = stage === "video" && Boolean(currentItem) && !query.trim();
+
+  /*
    * Dimatikan selama ada dialog terbuka.
    *
    * Tanpa ini, menekan spasi di dialog PIN akan menjeda musik satu kantor, dan
@@ -824,6 +867,12 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
         icon={<ActivityIcon className="h-4 w-4" />}
         label="Aktivitas"
       />
+      <TabButton
+        active={tab === "chat"}
+        onClick={() => setTab("chat")}
+        icon={<ChatIcon className="h-4 w-4" />}
+        label="Chat"
+      />
     </div>
   );
 
@@ -840,12 +889,32 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
    * me-minimize browser lalu berharap musiknya lanjut.
    */
   const mobileBackgroundNote = (
-    <p className="mb-3 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-2 text-[11px] leading-relaxed text-[var(--color-muted)] md:hidden">
-      Di HP, lagu <strong>berhenti</strong> saat browser ditinggalkan — YouTube
-      memang membatasi pemutaran latar ke pelanggan Premium. Layar ditahan agar
-      tidak tidur selama lagu berjalan, dan posisinya <strong>menyusul
-      sendiri</strong> begitu halaman dibuka lagi.
-    </p>
+    <div className="mb-3 space-y-1.5 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-2 text-[11px] leading-relaxed text-[var(--color-muted)] md:hidden">
+      <p>
+        Di HP, aplikasi ini <strong>mencoba</strong> melanjutkan lagu saat
+        browser di-minimize — tapi YouTube membatasi pemutaran latar ke
+        pelanggan Premium, jadi hasilnya tidak bisa dijanjikan:
+      </p>
+      <ul className="list-inside list-disc space-y-0.5 pl-0.5">
+        <li>
+          <strong>Android</strong>: sering berhasil
+        </li>
+        <li>
+          <strong>iPhone</strong>: tidak bisa — iOS menghentikan audio iframe
+          di latar, dan tidak ada jalan memintanya kembali
+        </li>
+        <li>
+          Browser <strong>ditutup</strong> (bukan minimize): tidak mungkin di
+          perangkat mana pun — halamannya sudah tidak ada
+        </li>
+      </ul>
+      <p>
+        Layar ditahan agar tidak tidur selama lagu berjalan, dan posisinya
+        <strong> menyusul sendiri</strong> begitu halaman dibuka lagi. Supaya
+        musik kantor tidak pernah putus, biarkan satu PC tetap terbuka — HP
+        cukup jadi remote.
+      </p>
+    </div>
   );
 
   const panelContent =
@@ -868,6 +937,7 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
           playlists={playlists}
           onAddToPlaylist={addTrackToPlaylist}
           onCreatePlaylist={createPlaylist}
+          onAddTrack={addToQueue}
         />
         </>
       )
@@ -876,6 +946,13 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
         entries={activityEntries}
         loading={activityLoading}
         error={activityError}
+      />
+    ) : tab === "chat" ? (
+      <ChatPanel
+        roomId={roomId}
+        nickname={nickname}
+        clientId={clientId}
+        isAdmin={isAdmin}
       />
     ) : (
       <PlaylistPanel
@@ -890,6 +967,7 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
         onLoadItems={loadItems}
         onRemoveItem={removeTrackFromPlaylist}
         onRename={renamePlaylist}
+        onDropTrack={addTrackToPlaylist}
         onEnqueueTrack={enqueuePlaylistTrack}
         onPlayNow={playPlaylistNow}
         onPlayTrackNow={playPlaylistTrackNow}
@@ -934,6 +1012,7 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
           // `adminEnabled` berarti room ini punya PIN. Dipakai untuk menentukan
           // apakah form meminta PIN lama atau menawarkan memasang PIN pertama.
           hasPin={adminEnabled}
+          entryRequired={entryRequired}
           onClose={() => setSettingsOpen(false)}
         />
       )}
@@ -958,16 +1037,6 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
         />
       )}
 
-      {/*
-        Pembungkus hidden player. Harus tetap terpasang selama aplikasi hidup.
-
-        Hanya PEMBUNGKUS ini yang dikelola React. Node yang sebenarnya dioper ke
-        YT.Player dibuat secara imperatif di dalamnya (lihat useYouTubeEngine),
-        karena YouTube MENGGANTI node itu dengan <iframe> — dan node React yang
-        diganti akan membuat setiap penyisipan sibling melempar
-        NotFoundError: insertBefore.
-      */}
-      <div ref={playback.hostRef} className="yt-engine-host" aria-hidden />
 
       {/* Header */}
       {/*
@@ -1015,8 +1084,25 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
             value={query}
             placeholder="Telusuri lagu, album, artis"
             onChange={(event) => setQuery(event.target.value)}
-            className="w-full rounded-full border border-[var(--color-line)] bg-[var(--color-surface-2)] py-2.5 pr-4 pl-11 text-sm outline-none transition placeholder:text-[var(--color-muted)] focus:border-[var(--color-accent)] focus:bg-[var(--color-surface)]"
+            className="w-full rounded-full border border-[var(--color-line)] bg-[var(--color-surface-2)] py-2.5 pr-10 pl-11 text-sm outline-none transition placeholder:text-[var(--color-muted)] focus:border-[var(--color-accent)] focus:bg-[var(--color-surface)]"
           />
+
+          {/* Muncul hanya saat ada isinya. Fokus dikembalikan ke kotak setelah
+              dikosongkan — tanpa itu, mengosongkan lalu mengetik lagi butuh
+              satu klik tambahan. */}
+          {query && (
+            <button
+              type="button"
+              title="Kosongkan pencarian"
+              onClick={() => {
+                setQuery("");
+                searchRef.current?.focus();
+              }}
+              className="absolute top-1/2 right-3 -translate-y-1/2 rounded-full p-1 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-3)] hover:text-[var(--color-text)]"
+            >
+              <CloseIcon className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
 
         {/* Pengaturan suara, lokal per PC. */}
@@ -1167,6 +1253,39 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
             Memakai positionMs yang sama dengan pemutaran, sehingga baris yang
             menyala sama di semua PC.
           */}
+          {/*
+            Host player YouTube.
+
+            SELALU dirender, dan SELALU anak pertama <main> — posisinya di
+            antara saudara-saudaranya tidak pernah berubah. Itu syarat, bukan
+            kerapian: memindahkan <iframe> di DOM membuat browser memuat ulang
+            isinya, dan lagunya akan mulai dari nol setiap kali mode diganti.
+            Yang berganti hanya kelasnya.
+
+            Hanya PEMBUNGKUS ini yang dikelola React. Node yang dioper ke
+            YT.Player dibuat imperatif di dalamnya (lihat useYouTubeEngine),
+            karena YouTube MENGGANTI node itu dengan <iframe> — dan node React
+            yang diganti membuat setiap penyisipan sibling melempar
+            NotFoundError: insertBefore.
+          */}
+          <div
+            ref={playback.hostRef}
+            aria-hidden={!tampilVideo}
+            className={`yt-engine-host${tampilVideo ? " yt-engine-visible" : ""}`}
+          />
+
+          {/* Saklar Video | Lirik. Muncul hanya saat ada lagu aktif dan tidak
+              sedang mencari — hasil pencarian memakai area yang sama. */}
+          {currentItem && !query.trim() && (
+            <VideoStage
+              mode={stage}
+              onModeChange={setStage}
+              hasTrack={Boolean(currentItem)}
+              title={currentItem.title}
+              artist={currentItem.artist}
+            />
+          )}
+
           {lyricsOpen && currentItem ? (
             <LyricsPanel
               item={currentItem}
@@ -1271,7 +1390,11 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
         isAdmin={isAdmin}
         playlists={playlists}
         lyricsOpen={lyricsOpen}
-        onOpenLyrics={() => setLyricsOpen((open) => !open)}
+        // Memakai setStage, BUKAN setLyricsOpen langsung: lirik dan video
+        // berbagi area yang sama, jadi keduanya harus melewati satu jalur.
+        // Kalau tidak, saklar bisa menunjuk "Video" sementara yang tampil
+        // justru lirik.
+        onOpenLyrics={() => setStage(stage === "lyrics" ? "video" : "lyrics")}
         onOpenPanel={() => setSheetOpen(true)}
         onTogglePlay={() =>
           void control({ action: isPlaying ? "pause" : "play" })
@@ -1310,6 +1433,7 @@ function TabButton({
       type="button"
       onClick={onClick}
       aria-pressed={active}
+      title={label}
       className={`flex flex-1 items-center justify-center gap-1.5 rounded-full py-1.5 text-xs font-medium transition ${
         active
           ? "bg-[var(--color-surface-hover)] text-[var(--color-text)]"
@@ -1317,7 +1441,10 @@ function TabButton({
       }`}
     >
       {icon}
-      {label}
+      {/* Label teks disembunyikan di bawah sm: dengan empat tab, empat label
+          tidak muat di 360px dan barisnya meluber. Ikonnya tetap, dan
+          judulnya ada di atribut title. */}
+      <span className="hidden sm:inline">{label}</span>
     </button>
   );
 }

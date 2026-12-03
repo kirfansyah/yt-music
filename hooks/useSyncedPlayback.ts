@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useWakeLock } from "./useWakeLock";
+import { useBackgroundResume } from "./useBackgroundResume";
 import { useYouTubeEngine } from "./useYouTubeEngine";
 import {
   decideCorrection,
@@ -9,6 +10,7 @@ import {
   isLikelyAd,
   targetPositionMs,
 } from "@/lib/sync/engine";
+import { advanceDelayMs, participantRank } from "@/lib/sync/advance";
 import { PlayerState } from "@/lib/youtube-iframe";
 import {
   getStoredMuted,
@@ -32,6 +34,12 @@ type Args = {
   currentItem: QueueItem | null;
   serverNow: () => number;
   isConductor: boolean;
+  /**
+   * Urutan peserta menurut presence, dipakai menentukan giliran memajukan
+   * antrean. Lihat lib/sync/advance.ts.
+   */
+  participantIds: string[];
+  clientId: string | null;
   /** Sudah menekan tombol Gabung — izin autoplay sudah didapat. */
   joined: boolean;
   /** Hanya untuk label pada laporan lagu tidak bisa diputar. */
@@ -51,6 +59,8 @@ export function useSyncedPlayback({
   currentItem,
   serverNow,
   isConductor,
+  participantIds,
+  clientId,
   joined,
   nickname,
 }: Args) {
@@ -64,6 +74,15 @@ export function useSyncedPlayback({
   const isConductorRef = useRef(isConductor);
   isConductorRef.current = isConductor;
 
+  /**
+   * Giliran klien ini memajukan antrean.
+   *
+   * Disimpan di ref supaya loop koreksi dan handler ENDED membacanya tanpa
+   * perlu dibuat ulang setiap kali daftar peserta berubah.
+   */
+  const rankRef = useRef(0);
+  rankRef.current = participantRank(participantIds, clientId);
+
   const joinedRef = useRef(joined);
   joinedRef.current = joined;
 
@@ -72,6 +91,10 @@ export function useSyncedPlayback({
   const inAdRef = useRef(false);
   const loadedItemIdRef = useRef<string | null>(null);
   const advanceInFlightRef = useRef<number | null>(null);
+
+  /** Jadwal memajukan antrean yang sedang menunggu giliran. */
+  const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const advanceForVersionRef = useRef<number | null>(null);
 
   const [positionMs, setPositionMs] = useState(0);
   const [inAd, setInAd] = useState(false);
@@ -103,6 +126,21 @@ export function useSyncedPlayback({
    * memeriksa versi lagi. Balasan 409 berarti klien lain sudah mendahului —
    * itu hasil normal, cukup diabaikan.
    */
+  /**
+   * Membatalkan jadwal yang belum menyala.
+   *
+   * `advanceForVersionRef` WAJIB ikut dikosongkan. Kalau tertinggal terkunci
+   * pada versi lama, klien ini tidak akan pernah menjadwalkan apa pun lagi
+   * untuk versi itu — dan karena tidak ada pesan kesalahan, matinya diam-diam.
+   */
+  const cancelScheduledAdvance = useCallback(() => {
+    if (advanceTimerRef.current) {
+      clearTimeout(advanceTimerRef.current);
+      advanceTimerRef.current = null;
+    }
+    advanceForVersionRef.current = null;
+  }, []);
+
   const requestAdvance = useCallback(
     async (version: number) => {
       if (advanceInFlightRef.current === version) return;
@@ -121,6 +159,45 @@ export function useSyncedPlayback({
       }
     },
     [roomId],
+  );
+
+  /**
+   * Menjadwalkan antrean maju sesuai giliran klien ini.
+   *
+   * Conductor (rank 0) mengirim seketika — perilaku lama tidak berubah pada
+   * keadaan normal. Klien lain menunggu, lalu MEMBATALKAN niatnya begitu versi
+   * state berubah, yang artinya sudah ada yang mendahului.
+   *
+   * Inilah yang membuat antrean tidak lagi berhenti saat tab conductor
+   * ditinggal: embed YouTube menjeda dirinya sendiri di halaman tersembunyi,
+   * jadi `ENDED` tidak pernah terjadi di sana.
+   */
+  const scheduleAdvance = useCallback(
+    (version: number) => {
+      // Sudah dijadwalkan untuk versi yang sama: biarkan yang pertama.
+      if (advanceForVersionRef.current === version) return;
+
+      cancelScheduledAdvance();
+      advanceForVersionRef.current = version;
+
+      const delay = advanceDelayMs(rankRef.current);
+      if (delay === 0) {
+        void requestAdvance(version);
+        return;
+      }
+
+      advanceTimerRef.current = setTimeout(() => {
+        advanceTimerRef.current = null;
+
+        // Diperiksa lagi SAAT timer menyala, bukan hanya saat dijadwalkan:
+        // selama menunggu, klien lain bisa sudah memajukan antrean.
+        const now = stateRef.current;
+        if (!now || now.version !== version) return;
+
+        void requestAdvance(version);
+      }, delay);
+    },
+    [requestAdvance, cancelScheduledAdvance],
   );
 
   const reportUnplayable = useCallback(
@@ -148,12 +225,20 @@ export function useSyncedPlayback({
     const s = stateRef.current;
     if (!s) return;
 
-    // Pada kondisi normal hanya conductor yang memajukan antrean. Jaring
-    // pengaman berbasis posisi di loop koreksi menangani kasus conductor
-    // yang tabnya dibekukan browser.
-    if (!isConductorRef.current) return;
-    void requestAdvance(s.version);
-  }, [requestAdvance]);
+    /*
+     * SEMUA klien menjadwalkan, bukan hanya conductor.
+     *
+     * Dulu baris ini berbunyi `if (!isConductorRef.current) return;`. Itu
+     * membuat antrean berhenti total setiap kali tab conductor ditinggal —
+     * embed YouTube menjeda dirinya sendiri di halaman tersembunyi, jadi
+     * ENDED tidak pernah terjadi di sana, sementara PC lain yang mendengar
+     * lagunya habis justru dilarang berbuat apa-apa.
+     *
+     * Giliran di scheduleAdvance yang menjaga agar tetap satu permintaan pada
+     * keadaan normal.
+     */
+    scheduleAdvance(s.version);
+  }, [scheduleAdvance]);
 
   const handleUnplayable = useCallback(
     (code: number) => {
@@ -253,6 +338,22 @@ export function useSyncedPlayback({
     });
   }, []);
 
+  /*
+   * Jadwal dibatalkan begitu versi state berubah.
+   *
+   * Artinya antrean SUDAH maju — entah oleh klien ini atau klien lain — jadi
+   * tidak ada lagi yang perlu dikirim. Tanpa ini, timer yang sudah terlanjur
+   * berjalan akan mengirim permintaan untuk versi lama, yang memang ditolak
+   * server tapi tetap sia-sia.
+   */
+  useEffect(() => {
+    cancelScheduledAdvance();
+  }, [state?.version, cancelScheduledAdvance]);
+
+  // Timer yang tertinggal setelah komponen dilepas akan menyentuh ref yang
+  // sudah tidak dipakai, dan pada hot reload bisa mengirim permintaan ganda.
+  useEffect(() => cancelScheduledAdvance, [cancelScheduledAdvance]);
+
   /* ------------------------------------------------------------------ */
   /* Memuat lagu saat lagu aktif berubah                                 */
   /* ------------------------------------------------------------------ */
@@ -345,7 +446,9 @@ export function useSyncedPlayback({
        * pengaman ini dulu adalah kode mati. Lihat lib/sync/engine.ts.
        */
       if (shouldAdvanceOnOverrun(s, serverNow(), item.duration_ms)) {
-        if (isConductorRef.current) void requestAdvance(s.version);
+        // Penjaga conductor dicabut di sini juga: kalau hanya conductor yang
+        // boleh, jaring pengaman ini ikut mati persis saat paling dibutuhkan.
+        scheduleAdvance(s.version);
         return;
       }
 
@@ -385,6 +488,19 @@ export function useSyncedPlayback({
    * karena conductor-lah yang memajukan antrean untuk semua orang.
    */
   useWakeLock(Boolean(ready && joined && state?.is_playing));
+
+  /*
+   * Upaya melanjutkan pemutaran setelah halaman tersembunyi.
+   *
+   * Hasilnya tidak bisa dijamin — embed YouTube menjeda dirinya sendiri, dan
+   * itu perilaku YouTube. Lihat useBackgroundResume untuk apa yang bisa dan
+   * tidak bisa diharapkan per platform.
+   */
+  useBackgroundResume({
+    engine,
+    active: Boolean(ready && joined),
+    shouldPlay: Boolean(state?.is_playing),
+  });
 
   /* ------------------------------------------------------------------ */
   /* Menyusul posisi saat tab kembali terlihat                           */

@@ -116,5 +116,36 @@ export function useRooms() {
     void refresh();
   }, [refresh]);
 
+  /**
+   * Berlangganan perubahan daftar room.
+   *
+   * Sebelumnya hook ini TIDAK berlangganan apa pun — satu-satunya hook yang
+   * terlewat, sementara usePlaylists, useRoomState, dan useActivity semuanya
+   * punya. Akibatnya room yang dihapus atau diganti namanya tetap tampil di
+   * pemindah room dan di /room pada PC lain sampai halamannya dimuat ulang.
+   * Datanya sudah benar di database; yang basi hanya tampilannya.
+   *
+   * Tanpa filter room: daftar ini memang tentang semua room.
+   */
+  useEffect(() => {
+    const supabase = getSupabaseBrowser();
+
+    const channel = supabase
+      .channel("rooms-db")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "rooms" },
+        () => void refresh(),
+      )
+      .subscribe((status) => {
+        // Setelah koneksi pulih, bisa ada perubahan yang terlewat.
+        if (status === "SUBSCRIBED") void refresh();
+      });
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [refresh]);
+
   return { rooms, loading, error, refresh };
 }

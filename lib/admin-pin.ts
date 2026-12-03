@@ -21,9 +21,22 @@ import { isValidRoomId } from "./room-id";
  * itulah yang membuat cookie pengatur tidak bisa dikarang sendiri.
  */
 
-/** Kunci baris `app_settings` untuk PIN sebuah room. */
-export function pinKey(roomId: string): string {
-  return `admin_pin:${roomId}`;
+/**
+ * Dua tingkat PIN per room:
+ *
+ *   entry -> boleh MEMBUKA room dan ikut mendengarkan
+ *   admin -> boleh memutar, menjeda, menata, dan mengatur room
+ *
+ * Keduanya menumpang tabel `app_settings` yang sama — tabel service_role-only
+ * yang sudah dijaga asersi khusus di scripts/check-migration.sh. Menambah
+ * tabel baru untuk ini hanya akan menduplikasi batas keamanan yang sudah
+ * terbukti.
+ */
+export type PinKind = "admin" | "entry";
+
+/** Kunci baris `app_settings` untuk sebuah PIN room. */
+export function pinKey(roomId: string, kind: PinKind = "admin"): string {
+  return kind === "entry" ? `entry_pin:${roomId}` : `admin_pin:${roomId}`;
 }
 
 /**
@@ -96,6 +109,9 @@ export function resolvePin(
 
 type Entry = { pin: string | null; expiresAt: number };
 
+/** Kunci cache menggabungkan jenis dan room, supaya keduanya tidak tertukar. */
+const cacheKey = (roomId: string, kind: PinKind) => `${kind}:${roomId}`;
+
 const cache = new Map<string, Entry>();
 
 /**
@@ -103,9 +119,18 @@ const cache = new Map<string, Entry>();
  *
  * Dipakai setelah PIN diubah lewat kode, dan oleh pengujian.
  */
-export function invalidatePinCache(roomId?: string): void {
-  if (roomId === undefined) cache.clear();
-  else cache.delete(roomId);
+export function invalidatePinCache(roomId?: string, kind?: PinKind): void {
+  if (roomId === undefined) {
+    cache.clear();
+    return;
+  }
+  if (kind) cache.delete(cacheKey(roomId, kind));
+  else {
+    // Tanpa jenis: buang keduanya. Membuang sebagian akan menyisakan PIN lama
+    // yang masih dianggap berlaku sampai 30 detik.
+    cache.delete(cacheKey(roomId, "admin"));
+    cache.delete(cacheKey(roomId, "entry"));
+  }
 }
 
 /**
@@ -115,25 +140,38 @@ export function invalidatePinCache(roomId?: string): void {
  * begitu, satu gangguan koneksi ke Supabase akan membuka seluruh kontrol untuk
  * semua orang. Saat gagal, nilai cache lama dipakai bila masih ada.
  */
-export async function getRoomPin(roomId: string): Promise<string | null> {
+export async function getRoomPin(
+  roomId: string,
+  kind: PinKind = "admin",
+): Promise<string | null> {
   // Id yang tidak sah tidak pernah punya PIN. Dijaga di sini juga, bukan hanya
   // di lapisan atas, supaya tidak ada jalan memanggil ini dengan id mentah
   // dari URL.
   if (!isValidRoomId(roomId)) return null;
 
   const now = Date.now();
-  const cached = cache.get(roomId);
+  const key = cacheKey(roomId, kind);
+  const cached = cache.get(key);
   if (cached && cached.expiresAt > now) return cached.pin;
 
-  // Hanya room bawaan yang mewarisi env; room lain murni dari database.
-  const envValue = envPinFor(roomId, defaultRoomId(), process.env.ADMIN_PIN);
+  /*
+   * Cadangan env HANYA untuk PIN pengatur room bawaan.
+   *
+   * PIN masuk tidak punya cadangan env sama sekali: kalau punya, satu variabel
+   * env akan membuka pintu setiap room yang belum memasang PIN masuk — persis
+   * kebalikan dari gunanya.
+   */
+  const envValue =
+    kind === "admin"
+      ? envPinFor(roomId, defaultRoomId(), process.env.ADMIN_PIN)
+      : undefined;
 
   let dbValue: string | null = null;
   try {
     const { data, error } = await getSupabaseAdmin()
       .from("app_settings")
       .select("value")
-      .eq("key", pinKey(roomId))
+      .eq("key", pinKey(roomId, kind))
       .maybeSingle();
 
     if (error) throw error;
@@ -153,7 +191,7 @@ export async function getRoomPin(roomId: string): Promise<string | null> {
   }
 
   const pin = resolvePin(dbValue, envValue);
-  cache.set(roomId, { pin, expiresAt: now + PIN_CACHE_TTL_MS });
+  cache.set(key, { pin, expiresAt: now + PIN_CACHE_TTL_MS });
   return pin;
 }
 
@@ -169,16 +207,25 @@ export async function getRoomPin(roomId: string): Promise<string | null> {
  * Dipakai saat room dihapus. `app_settings` tidak punya foreign key ke `rooms`,
  * jadi barisnya tidak ikut terhapus sendiri lewat cascade.
  */
-export async function clearRoomPin(roomId: string): Promise<void> {
+export async function clearRoomPin(
+  roomId: string,
+  kind?: PinKind,
+): Promise<void> {
   if (!isValidRoomId(roomId)) return;
+
+  // Tanpa jenis: hapus KEDUANYA. Dipakai saat room dihapus — PIN masuk yang
+  // tertinggal akan diwarisi siapa pun yang membuat ulang room dengan id sama.
+  const kunci = kind
+    ? [pinKey(roomId, kind)]
+    : [pinKey(roomId, "admin"), pinKey(roomId, "entry")];
 
   const { error } = await getSupabaseAdmin()
     .from("app_settings")
     .delete()
-    .eq("key", pinKey(roomId));
+    .in("key", kunci);
   if (error) throw error;
 
-  invalidatePinCache(roomId);
+  invalidatePinCache(roomId, kind);
 }
 
 /**
@@ -196,6 +243,7 @@ export async function clearRoomPin(roomId: string): Promise<void> {
 export async function setRoomPin(
   roomId: string,
   pin: string | null,
+  kind: PinKind = "admin",
 ): Promise<void> {
   if (!isValidRoomId(roomId)) {
     throw new Error(`Id room tidak sah: ${roomId}`);
@@ -205,13 +253,21 @@ export async function setRoomPin(
   const admin = getSupabaseAdmin();
 
   const { error } = await admin.from("app_settings").upsert(
-    { key: pinKey(roomId), value, updated_at: new Date().toISOString() },
+    {
+      key: pinKey(roomId, kind),
+      value,
+      updated_at: new Date().toISOString(),
+    },
     { onConflict: "key" },
   );
   if (error) throw error;
 
   // Cache dibuang SETELAH penulisan berhasil, supaya PIN baru langsung berlaku.
-  invalidatePinCache(roomId);
+  invalidatePinCache(roomId, kind);
+
+  // Penanda gembok mengikuti PIN PENGATUR saja: itulah yang berarti "room ini
+  // ada yang mengatur". PIN masuk tidak mengubah penandanya.
+  if (kind !== "admin") return;
 
   const { error: flagError } = await admin
     .from("rooms")

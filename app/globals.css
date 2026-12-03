@@ -58,11 +58,17 @@ body {
 }
 
 /*
- * Host untuk hidden YouTube player.
+ * Host untuk YouTube player.
+ *
+ * Node ini TIDAK PERNAH BERPINDAH di DOM, dan itu syarat mutlak: memindahkan
+ * <iframe> di DOM membuat browser MEMUAT ULANG isinya, sehingga lagunya mulai
+ * dari nol setiap kali mode video/lirik diganti. Yang berganti hanya kelasnya.
+ *
+ * Mode audio: digeser ke luar viewport.
  *
  * Sengaja TIDAK memakai display:none maupun visibility:hidden — keduanya
  * membuat sebagian browser menghentikan pemutaran. Player tetap dirender
- * dengan ukuran nyata lalu digeser ke luar viewport.
+ * dengan ukuran nyata lalu digeser keluar.
  */
 .yt-engine-host {
   position: fixed;
@@ -72,6 +78,34 @@ body {
   height: 180px;
   pointer-events: none;
   opacity: 0;
+}
+
+/*
+ * Mode video: host mengisi slotnya di area utama.
+ *
+ * `pointer-events` dikembalikan ke auto — tanpa itu tombol PiP dan layar penuh
+ * milik YouTube tidak bisa diklik, dan PiP memang hanya bisa dipanggil dari
+ * sana.
+ */
+.yt-engine-host.yt-engine-visible {
+  position: static;
+  left: auto;
+  top: auto;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  pointer-events: auto;
+  opacity: 1;
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  background: #000;
+}
+
+.yt-engine-host.yt-engine-visible iframe,
+.yt-engine-host.yt-engine-visible > div {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 /*

@@ -119,7 +119,23 @@ export function useYouTubeEngine(options: Options = {}) {
       const player = new YT.Player(mount, {
         playerVars: {
           autoplay: 0,
-          controls: 0,
+          /*
+           * Kontrol bawaan YouTube dinyalakan PERMANEN, bukan per mode.
+           *
+           * Inilah satu-satunya jalan ke picture-in-picture: video berada di
+           * iframe lintas-origin, jadi halaman ini tidak bisa memanggil
+           * requestPictureInPicture() sendiri. Tombol PiP dan layar penuh
+           * harus datang dari player YouTube-nya sendiri.
+           *
+           * Tidak diganti-ganti per mode karena playerVars hanya dibaca saat
+           * player DIBUAT; mengubahnya menuntut player dibangun ulang, dan itu
+           * menghentikan lagu yang sedang berjalan di PC ini.
+           *
+           * Saat mode audio, player berada di luar layar (lihat
+           * .yt-engine-host di globals.css), jadi kontrol yang menyala tidak
+           * terlihat dan tidak bisa disentuh siapa pun.
+           */
+          controls: 1,
           disablekb: 1,
           playsinline: 1,
           rel: 0,

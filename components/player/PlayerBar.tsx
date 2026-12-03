@@ -96,7 +96,7 @@ export function PlayerBar({
         />
       </div>
 
-      <div className="flex items-center gap-4 px-4 py-3">
+      <div className="flex items-center gap-2 px-3 py-2.5 sm:gap-4 sm:px-4 sm:py-3">
         {/* Lagu aktif */}
         <div className="flex min-w-0 flex-1 items-center gap-3">
           {currentItem?.thumbnail_url ? (
@@ -106,10 +106,10 @@ export function PlayerBar({
               alt=""
               width={56}
               height={56}
-              className="h-14 w-14 flex-none rounded-lg object-cover"
+              className="h-11 w-11 flex-none rounded-lg object-cover sm:h-14 sm:w-14"
             />
           ) : (
-            <div className="h-14 w-14 flex-none rounded-lg bg-[var(--color-surface-2)]" />
+            <div className="h-11 w-11 flex-none rounded-lg bg-[var(--color-surface-2)] sm:h-14 sm:w-14" />
           )}
 
           <div className="min-w-0">
@@ -134,26 +134,6 @@ export function PlayerBar({
             ("lagu ini bagus, simpan") yang sebelumnya tidak mungkin dilakukan
             karena tombol playlist hanya ada di hasil pencarian.
           */}
-          {/*
-            Tombol lirik. Tersedia untuk SEMUA ORANG — melihat lirik tidak
-            mengubah apa pun untuk orang lain.
-          */}
-          {currentItem && (
-            <button
-              type="button"
-              onClick={onOpenLyrics}
-              aria-pressed={lyricsOpen}
-              title={lyricsOpen ? "Tutup lirik" : "Lihat lirik"}
-              className={`flex-none rounded-full p-2 transition ${
-                lyricsOpen
-                  ? "bg-[var(--color-surface-3)] text-[var(--color-text)]"
-                  : "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"
-              }`}
-            >
-              <LyricsIcon className="h-4 w-4" />
-            </button>
-          )}
-
           {isAdmin && currentItem && (
             <AddToPlaylistButton
               track={trackFromQueueItem(currentItem)}
@@ -214,9 +194,10 @@ export function PlayerBar({
             <NextIcon />
           </button>
 
-          {/* Terlihat juga di ponsel: tanpa ini tidak ada petunjuk sama sekali
-              sudah sampai mana lagunya. */}
-          <span className="ml-1 text-xs tabular-nums text-[var(--color-muted)]">
+          {/* Disembunyikan di bawah sm: jalur progres di atas bar sudah
+              menunjukkan hal yang sama, dan di 360px teks ini justru yang
+              mendorong tombol-tombol sampai bertindihan. */}
+          <span className="ml-1 hidden text-xs tabular-nums text-[var(--color-muted)] sm:inline">
             {formatDuration(positionMs)} / {formatDuration(durationMs)}
           </span>
         </div>
@@ -232,10 +213,35 @@ export function PlayerBar({
             Pembuka panel Antrean/Playlist/Aktivitas. Hanya di bawah md, karena
             dari md ke atas panel sampingnya sudah selalu terlihat.
           */}
+          {/*
+            Tombol lirik. Tersedia untuk SEMUA ORANG — melihat lirik tidak
+            mengubah apa pun untuk orang lain.
+
+            Ditaruh di kelompok KANAN, bukan di kelompok info lagu.
+            Sebelumnya ia berada di dalam kelompok `flex-1 min-w-0` bersama
+            sampul dan judul; di layar sempit kelompok itu menyusut sampai
+            tombolnya menindih tombol pemutaran di sebelahnya.
+          */}
+          {currentItem && (
+            <button
+              type="button"
+              onClick={onOpenLyrics}
+              aria-pressed={lyricsOpen}
+              title={lyricsOpen ? "Tutup lirik" : "Lihat lirik"}
+              className={`flex-none rounded-full p-2 transition ${
+                lyricsOpen
+                  ? "bg-[var(--color-surface-3)] text-[var(--color-text)]"
+                  : "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"
+              }`}
+            >
+              <LyricsIcon className="h-4 w-4" />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onOpenPanel}
-            title="Antrean, playlist, aktivitas"
+            title="Antrean, playlist, aktivitas, chat"
             className="flex-none rounded-full p-2 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] md:hidden"
           >
             <QueueIcon className="h-5 w-5" />

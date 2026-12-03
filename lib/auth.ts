@@ -161,3 +161,82 @@ export function cookieOptions(maxAgeSeconds: number) {
     maxAge: maxAgeSeconds,
   };
 }
+
+/* ------------------------------------------------------------------ */
+/* Izin MASUK room — tingkat di bawah wewenang pengatur                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Dua tingkat yang sengaja dipisah:
+ *
+ *   PIN masuk    -> boleh membuka room dan ikut mendengarkan
+ *   PIN pengatur -> boleh memutar, menjeda, menata, mengatur room
+ *
+ * Token keduanya memakai mesin yang sama tapi DITANDATANGANI dengan awalan
+ * jenis yang berbeda (lihat lib/admin-token.ts). Tanpa itu, token masuk akan
+ * lolos sebagai token pengatur bila kedua PIN room itu kebetulan sama — dan
+ * orang memang akan memakai PIN yang sama untuk keduanya.
+ *
+ * BATAS YANG HARUS DINYATAKAN: gerbang ini mengunci APLIKASINYA, bukan datanya.
+ * Browser membaca Supabase langsung dengan anon key, dan queue_items/playlists
+ * memang diberi `select` ke anon supaya realtime bekerja. Jadi orang yang
+ * memegang anon key tetap bisa membaca isi room mana pun lewat curl.
+ * Menghentikan orang berpindah-pindah room: cukup. Sebagai rahasia: tidak.
+ */
+
+export const ENTRY_COOKIE_PREFIX = "mk_entry_";
+
+export function entryCookieName(roomId: string): string {
+  if (!isValidRoomId(roomId)) {
+    throw new Error(`Id room tidak sah untuk nama cookie: ${roomId}`);
+  }
+  return `${ENTRY_COOKIE_PREFIX}${roomId}`;
+}
+
+/** Apakah room ini mengunci pintunya. */
+export async function entryRequired(roomId: string): Promise<boolean> {
+  return (await getRoomPin(roomId, "entry")) !== null;
+}
+
+export async function verifyEntryPin(
+  roomId: string,
+  pin: unknown,
+): Promise<boolean> {
+  const secret = await getRoomPin(roomId, "entry");
+  if (!secret) return false;
+  if (typeof pin !== "string" || pin.length === 0) return false;
+  return safeEqual(pin, secret);
+}
+
+export async function issueEntryToken(roomId: string): Promise<{
+  value: string;
+  maxAgeSeconds: number;
+} | null> {
+  const secret = await getRoomPin(roomId, "entry");
+  if (!secret) return null;
+  return createToken(secret, roomId, "entry");
+}
+
+/**
+ * Apakah permintaan ini boleh MEMBUKA room.
+ *
+ * Room tanpa PIN masuk terbuka untuk semua — itu keadaan room lama yang dibuat
+ * sebelum fitur ini ada, dan membuatnya tertutup diam-diam akan mengunci orang
+ * keluar dari room yang selama ini mereka pakai.
+ *
+ * Pengatur room SELALU boleh masuk walau belum punya cookie masuk. Tanpa itu,
+ * pengatur yang baru memasang PIN masuk akan langsung terkunci keluar dari
+ * room-nya sendiri.
+ */
+export async function mayEnterRoom(roomId: string): Promise<boolean> {
+  if (!isValidRoomId(roomId)) return false;
+  if (!(await entryRequired(roomId))) return true;
+
+  const store = await cookies();
+  const secret = await getRoomPin(roomId, "entry");
+  if (secret && checkToken(secret, roomId, store.get(entryCookieName(roomId))?.value, "entry")) {
+    return true;
+  }
+
+  return isAdminRequest(roomId);
+}

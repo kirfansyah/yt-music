@@ -19,6 +19,7 @@
 #      anon
 #   7. PIN global lama BENAR-BENAR berpindah ke PIN room bawaan, dan tidak ada
 #      kolom di `rooms` yang bisa menampung PIN
+#   8. setiap tabel yang dibaca realtime benar-benar ada di publication
 #
 # Butuh Docker. Pemakaian: npm run db:check
 
@@ -73,13 +74,13 @@ run_migration() {
   echo "$out" | grep -vi "notice:\|skipping" | sed 's/^/    /' || true
 }
 
-echo "==> [1/7] Migration di database kosong"
+echo "==> [1/8] Migration di database kosong"
 run_migration "migration gagal di database kosong"
 
-echo "==> [2/7] Migration dijalankan ulang (uji idempoten)"
+echo "==> [2/8] Migration dijalankan ulang (uji idempoten)"
 run_migration "migration tidak idempoten — gagal saat dijalankan kedua kali"
 
-echo "==> [3/7] Memeriksa hak akses"
+echo "==> [3/8] Memeriksa hak akses"
 GRANTS=$(psql_run -tAc "
   select grantee || '=' || string_agg(distinct privilege_type, ',' order by privilege_type)
   from information_schema.role_table_grants
@@ -97,7 +98,7 @@ if ! echo "$GRANTS" | grep -qx "service_role=DELETE,INSERT,SELECT,UPDATE"; then
   exit 1
 fi
 
-echo "==> [4/7] Memastikan anon ditolak saat menulis"
+echo "==> [4/8] Memastikan anon ditolak saat menulis"
 DENIED=$(psql_run -tAc "
   set role anon;
   insert into queue_items (room_id, video_id, title, duration_ms, sort_order)
@@ -109,7 +110,7 @@ if ! echo "$DENIED" | grep -qi "permission denied"; then
 fi
 echo "    anon ditolak sesuai harapan"
 
-echo "==> [5/7] Memastikan anon TIDAK BISA membaca PIN pengatur"
+echo "==> [5/8] Memastikan anon TIDAK BISA membaca PIN pengatur"
 
 # Asersi ini berdiri sendiri, TIDAK bisa digantikan oleh pemeriksaan [3/5].
 #
@@ -154,7 +155,7 @@ if ! psql_run -tAc "
 fi
 echo "    service_role tetap bisa membacanya"
 
-echo "==> [6/7] Memeriksa fungsi top_played_tracks"
+echo "==> [6/8] Memeriksa fungsi top_played_tracks"
 
 # Agregat ini dihitung di database, jadi `npm test` tidak bisa menyentuhnya
 # sama sekali. Yang diuji di sini bukan apakah fungsinya ADA, melainkan apakah
@@ -228,7 +229,7 @@ if [ "$(echo "$LEAK" | tr -d '[:space:]')" != "0" ]; then
 fi
 echo "    hasilnya tidak bocor antar room"
 
-echo "==> [7/7] Memeriksa perpindahan PIN dan keamanan kolom rooms"
+echo "==> [7/8] Memeriksa perpindahan PIN dan keamanan kolom rooms"
 
 # -------------------------------------------------------------------
 # 7a. PIN global lama harus berpindah ke `admin_pin:kantor`
@@ -309,6 +310,35 @@ if [ -n "$(echo "$KOLOM_PIN" | tr -d '[:space:]')" ]; then
   exit 1
 fi
 echo "    rooms tidak punya kolom penampung PIN"
+
+echo "==> [8/8] Memeriksa pendaftaran tabel ke publication realtime"
+
+# -------------------------------------------------------------------
+# Tabel yang dibaca klien lewat langganan realtime HARUS ada di publication.
+#
+# Ini kelas kesalahan yang tidak menimbulkan error di mana pun: langganannya
+# terpasang, statusnya SUBSCRIBED, dan tidak ada apa pun yang pernah datang.
+# Tampilan sekadar terlihat "basi", dan penyebabnya tidak kelihatan dari sisi
+# klien sama sekali.
+#
+# `rooms` sempat terlewat persis seperti itu: room yang dihapus tetap tampil
+# di PC lain sampai halamannya dimuat ulang.
+# -------------------------------------------------------------------
+WAJIB_REALTIME="rooms room_state queue_items playlists playlist_items activity_log messages"
+
+for tabel in $WAJIB_REALTIME; do
+  ADA=$(psql_run -tAc "
+    select count(*) from pg_publication_tables
+    where pubname = 'supabase_realtime' and tablename = '$tabel';")
+
+  if [ "$(echo "$ADA" | tr -d '[:space:]')" != "1" ]; then
+    echo "GAGAL: tabel '$tabel' tidak terdaftar di publication supabase_realtime." >&2
+    echo "       Langganan realtime untuk tabel ini akan SUBSCRIBED tanpa" >&2
+    echo "       pernah menerima apa pun, dan tidak ada error yang muncul." >&2
+    exit 1
+  fi
+done
+echo "    semua tabel realtime terdaftar: $WAJIB_REALTIME"
 
 echo
 echo "SEMUA PEMERIKSAAN MIGRATION LULUS"

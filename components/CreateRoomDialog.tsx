@@ -45,6 +45,8 @@ export function CreateRoomDialog({
   const [idTouched, setIdTouched] = useState(Boolean(initialRoomId));
   const [pin, setPin] = useState("");
   const [pinConfirm, setPinConfirm] = useState("");
+  /** PIN masuk — opsional. Kosong berarti room terbuka untuk semua. */
+  const [entryPin, setEntryPin] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -53,7 +55,10 @@ export function CreateRoomDialog({
   const idOk = isValidRoomId(effectiveId);
   const pinOk = pin.trim().length >= PIN_MIN;
   const pinMatches = pin === pinConfirm;
-  const canSubmit = Boolean(name.trim()) && idOk && pinOk && pinMatches && !busy;
+  // PIN masuk opsional, tapi kalau diisi harus cukup panjang.
+  const entryOk = !entryPin.trim() || entryPin.trim().length >= PIN_MIN;
+  const canSubmit =
+    Boolean(name.trim()) && idOk && pinOk && pinMatches && entryOk && !busy;
 
   async function submit() {
     if (!canSubmit) return;
@@ -69,6 +74,7 @@ export function CreateRoomDialog({
           roomId: effectiveId,
           name: name.trim(),
           pin: pin.trim(),
+          entryPin: entryPin.trim() || undefined,
           nickname,
         }),
       });
@@ -184,6 +190,32 @@ export function CreateRoomDialog({
             Ulangan PIN belum sama.
           </p>
         )}
+
+        <div className="mt-5 border-t border-[var(--color-line)] pt-4">
+          <label className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
+            PIN masuk{" "}
+            <span className="font-normal">(opsional)</span>
+          </label>
+          <input
+            type="password"
+            value={entryPin}
+            maxLength={64}
+            autoComplete="new-password"
+            placeholder="Kosongkan agar room terbuka"
+            onChange={(event) => setEntryPin(event.target.value)}
+            className="w-full min-w-0 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface-2)] px-3 py-2 text-sm tracking-widest outline-none transition focus:border-[var(--color-accent)]"
+          />
+          <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--color-muted)]">
+            Dibagikan ke semua yang boleh ikut mendengarkan. Beda dari PIN
+            pengatur di atas, yang hanya kamu pegang. Dikosongkan = siapa pun
+            yang tahu alamatnya bisa masuk.
+          </p>
+          {entryPin.trim() && !entryOk && (
+            <p className="mt-1.5 text-xs text-[var(--color-accent)]">
+              PIN masuk minimal {PIN_MIN} karakter.
+            </p>
+          )}
+        </div>
 
         {error && (
           <p className="mt-4 rounded-lg border border-[var(--color-accent)]/40 bg-[var(--color-surface-2)] px-3 py-2 text-xs leading-relaxed text-[var(--color-accent)]">

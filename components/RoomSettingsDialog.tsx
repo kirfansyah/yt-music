@@ -12,10 +12,12 @@ type Props = {
   nickname: string | null;
   /** Apakah room ini sudah punya PIN. Menentukan apakah PIN lama diminta. */
   hasPin: boolean;
+  /** Apakah room ini mengunci pintunya untuk pendengar. */
+  entryRequired: boolean;
   onClose: () => void;
 };
 
-type Tab = "nama" | "pin" | "hapus";
+type Tab = "nama" | "pin" | "masuk" | "hapus";
 
 /**
  * Pengaturan room, untuk pengaturnya.
@@ -33,6 +35,7 @@ export function RoomSettingsDialog({
   roomName,
   nickname,
   hasPin,
+  entryRequired,
   onClose,
 }: Props) {
   const router = useRouter();
@@ -43,6 +46,9 @@ export function RoomSettingsDialog({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  /** PIN masuk baru. Dikosongkan berarti mencabut kuncinya. */
+  const [entryPin, setEntryPin] = useState("");
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -73,6 +79,51 @@ export function RoomSettingsDialog({
       }
       setNotice("Nama room diperbarui.");
       // Nama room dirender di server, jadi harus dibaca ulang dari sana.
+      router.refresh();
+    } catch {
+      setError("Tidak bisa menghubungi server.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /**
+   * Memasang atau mencabut PIN masuk.
+   *
+   * Tidak meminta PIN masuk yang lama, berbeda dari penggantian PIN pengatur.
+   * Alasannya: PIN masuk memang dibagikan ke banyak orang, jadi memintanya
+   * sebagai bukti identitas tidak membuktikan apa pun. Yang dijaga ketat
+   * adalah PIN pengatur, yang hanya dipegang satu orang — dan server tetap
+   * memeriksa cookie pengatur untuk aksi ini.
+   */
+  async function saveEntryPin(cabut: boolean) {
+    const nilai = cabut ? "" : entryPin.trim();
+    if (!cabut && nilai.length < 4) {
+      setError("PIN masuk minimal 4 karakter.");
+      return;
+    }
+
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/room/${roomId}/admin`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "entry", newPin: nilai, nickname }),
+      });
+      if (!res.ok) {
+        const payload = (await res.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        setError(payload.error ?? "Gagal mengubah PIN masuk.");
+        return;
+      }
+      setEntryPin("");
+      setNotice(
+        cabut
+          ? "PIN masuk dicabut — room ini kembali terbuka."
+          : "PIN masuk dipasang. Bagikan ke yang boleh ikut mendengarkan.",
+      );
       router.refresh();
     } catch {
       setError("Tidak bisa menghubungi server.");
@@ -160,6 +211,13 @@ export function RoomSettingsDialog({
           </button>
           <button
             type="button"
+            className={tabClass("masuk")}
+            onClick={() => setTab("masuk")}
+          >
+            PIN masuk
+          </button>
+          <button
+            type="button"
             className={tabClass("hapus")}
             onClick={() => setTab("hapus")}
           >
@@ -231,6 +289,57 @@ export function RoomSettingsDialog({
               Simpan nama
             </button>
           </form>
+        )}
+
+        {tab === "masuk" && (
+          <div>
+            <p className="mb-3 text-xs leading-relaxed text-[var(--color-muted)]">
+              PIN masuk menentukan <strong>siapa yang boleh membuka room ini
+              dan ikut mendengarkan</strong> — berbeda dari PIN pengatur, yang
+              menentukan siapa yang boleh mengendalikan pemutaran.
+              {entryRequired
+                ? " Room ini sedang terkunci."
+                : " Room ini sedang terbuka untuk siapa pun yang tahu alamatnya."}
+            </p>
+
+            <input
+              type="password"
+              value={entryPin}
+              maxLength={64}
+              autoComplete="new-password"
+              placeholder={entryRequired ? "PIN masuk baru" : "PIN masuk"}
+              onChange={(event) => setEntryPin(event.target.value)}
+              className="mb-3 w-full min-w-0 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface-2)] px-3 py-2 text-sm tracking-widest outline-none transition focus:border-[var(--color-accent)]"
+            />
+
+            <button
+              type="button"
+              disabled={busy || entryPin.trim().length < 4}
+              onClick={() => void saveEntryPin(false)}
+              className="mb-2 w-full rounded-full bg-[var(--color-accent)] py-2.5 text-sm font-semibold text-white transition hover:brightness-110 disabled:opacity-40"
+            >
+              {entryRequired ? "Ganti PIN masuk" : "Kunci room ini"}
+            </button>
+
+            {entryRequired && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void saveEntryPin(true)}
+                className="w-full rounded-full border border-[var(--color-line)] py-2 text-xs font-medium text-[var(--color-muted)] transition hover:border-[var(--color-accent)]/50 hover:text-[var(--color-text)] disabled:opacity-40"
+              >
+                Cabut PIN masuk (buka room untuk semua)
+              </button>
+            )}
+
+            <p className="mt-3 border-t border-[var(--color-line)] pt-2.5 text-[11px] leading-relaxed text-[var(--color-muted)]">
+              Perlu diketahui: kunci ini menutup <strong>aplikasinya</strong>,
+              bukan datanya. Browser membaca database secara langsung agar
+              realtime bekerja, jadi orang yang memegang kunci publik aplikasi
+              masih bisa membaca antrean room mana pun. Cukup untuk menghentikan
+              orang berpindah-pindah room; bukan untuk menyimpan rahasia.
+            </p>
+          </div>
         )}
 
         {tab === "hapus" && (

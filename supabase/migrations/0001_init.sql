@@ -170,6 +170,39 @@ create index if not exists activity_log_room_idx
   on activity_log (room_id, created_at desc);
 
 -- ---------------------------------------------------------------------
+-- Chat room
+--
+-- Obrolan ringan selagi mendengarkan bersama.
+--
+-- `kind` membatasi bentuk isinya ke daftar tertutup; `body` bermakna berbeda
+-- per jenis:
+--   text    -> teks pesannya
+--   emoji   -> satu emoji, ditampilkan besar
+--   sticker -> nama berkas di public/stickers/
+--   gif     -> URL gambar. HOST-nya diperiksa daftar-putih di server sebelum
+--              disimpan — tanpa itu satu pesan bisa membuat seluruh PC di room
+--              mengunduh dari alamat mana pun.
+--
+-- client_id dipakai untuk aturan "boleh menghapus pesan sendiri", alasan yang
+-- sama dengan queue_items.added_by_client_id: nickname bisa diaku siapa saja.
+--
+-- Pertumbuhan dijaga di sisi aplikasi: setelah tiap pesan masuk, baris di luar
+-- 200 terbaru per room dihapus.
+-- ---------------------------------------------------------------------
+create table if not exists messages (
+  id         bigint generated always as identity primary key,
+  room_id    text not null references rooms(id) on delete cascade,
+  client_id  text,
+  nickname   text not null default 'anon',
+  kind       text not null default 'text',
+  body       text not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists messages_room_idx
+  on messages (room_id, created_at desc);
+
+-- ---------------------------------------------------------------------
 -- Pengaturan aplikasi
 --
 -- Menyimpan PIN pengatur, supaya bisa diganti dari dashboard Supabase tanpa
@@ -271,11 +304,13 @@ where r.has_pin is distinct from exists (
 grant usage on schema public to anon, service_role;
 
 grant select, insert, update, delete on
-  rooms, room_state, queue_items, playlists, playlist_items, activity_log
+  rooms, room_state, queue_items, playlists, playlist_items, activity_log,
+  messages
   to service_role;
 
 grant select on
-  rooms, room_state, queue_items, playlists, playlist_items, activity_log
+  rooms, room_state, queue_items, playlists, playlist_items, activity_log,
+  messages
   to anon;
 
 -- activity_log memakai identity column, jadi sequence-nya perlu diberi akses
@@ -308,6 +343,7 @@ alter table room_state     enable row level security;
 alter table playlists      enable row level security;
 alter table playlist_items enable row level security;
 alter table activity_log   enable row level security;
+alter table messages       enable row level security;
 alter table app_settings   enable row level security;
 
 drop policy if exists "anon read rooms"          on rooms;
@@ -316,6 +352,7 @@ drop policy if exists "anon read room_state"     on room_state;
 drop policy if exists "anon read playlists"      on playlists;
 drop policy if exists "anon read playlist_items" on playlist_items;
 drop policy if exists "anon read activity_log"   on activity_log;
+drop policy if exists "anon read messages"       on messages;
 
 create policy "anon read rooms"          on rooms          for select using (true);
 create policy "anon read queue_items"    on queue_items    for select using (true);
@@ -323,6 +360,7 @@ create policy "anon read room_state"     on room_state     for select using (tru
 create policy "anon read playlists"      on playlists      for select using (true);
 create policy "anon read playlist_items" on playlist_items for select using (true);
 create policy "anon read activity_log"   on activity_log   for select using (true);
+create policy "anon read messages"       on messages       for select using (true);
 
 -- ---------------------------------------------------------------------
 -- Realtime: browser menerima perubahan lewat WebSocket langsung dari
@@ -333,6 +371,32 @@ create policy "anon read activity_log"   on activity_log   for select using (tru
 do $$
 begin
   alter publication supabase_realtime add table room_state;
+exception
+  when duplicate_object then null;
+end $$;
+
+-- `rooms` juga disiarkan.
+--
+-- Tanpa ini, room yang DIHAPUS atau DIGANTI NAMANYA tetap tampil di pemindah
+-- room dan di halaman /room pada PC lain sampai halamannya dimuat ulang —
+-- datanya sudah benar di database, hanya tampilannya yang basi.
+--
+-- `replica identity full` sengaja TIDAK dipasang di sini, berbeda dari
+-- queue_items dan playlists. Keduanya butuh itu karena payload DELETE-nya
+-- dipakai menyaring per room. Di sini payloadnya tidak dibaca sama sekali:
+-- perubahan apa pun hanya memicu pemuatan ulang daftar, dan primary key yang
+-- memang selalu ikut sudah cukup.
+do $$
+begin
+  alter publication supabase_realtime add table rooms;
+exception
+  when duplicate_object then null;
+end $$;
+
+-- Chat tanpa realtime bukan chat: pesan baru harus sampai tanpa refresh.
+do $$
+begin
+  alter publication supabase_realtime add table messages;
 exception
   when duplicate_object then null;
 end $$;

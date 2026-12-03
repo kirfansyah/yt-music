@@ -39,9 +39,25 @@ export function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
-function sign(secret: string, roomId: string, expiresAt: number): string {
+/**
+ * Jenis token: wewenang mengatur, atau sekadar izin masuk room.
+ *
+ * Dibedakan DI DALAM pesan yang ditandatangani, bukan hanya di nama cookie.
+ * Nama cookie ditentukan klien, jadi ia bisa mengirim nilai token masuk dengan
+ * nama cookie pengatur. Tanpa pembeda di pesannya, dan bila kedua PIN room itu
+ * kebetulan sama — dan orang MEMANG akan memakai PIN yang sama untuk keduanya
+ * — token masuk akan lolos sebagai token pengatur.
+ */
+export type TokenKind = "admin" | "entry";
+
+function sign(
+  secret: string,
+  kind: TokenKind,
+  roomId: string,
+  expiresAt: number,
+): string {
   return createHmac("sha256", secret)
-    .update(`admin|${roomId}|${expiresAt}`)
+    .update(`${kind}|${roomId}|${expiresAt}`)
     .digest("hex");
 }
 
@@ -49,11 +65,12 @@ function sign(secret: string, roomId: string, expiresAt: number): string {
 export function createToken(
   secret: string,
   roomId: string,
+  kind: TokenKind = "admin",
   now: number = Date.now(),
 ): { value: string; maxAgeSeconds: number; expiresAt: number } {
   const expiresAt = now + SESSION_TTL_MS;
   return {
-    value: `${expiresAt}.${sign(secret, roomId, expiresAt)}`,
+    value: `${expiresAt}.${sign(secret, kind, roomId, expiresAt)}`,
     maxAgeSeconds: Math.floor(SESSION_TTL_MS / 1000),
     expiresAt,
   };
@@ -71,6 +88,7 @@ export function checkToken(
   secret: string,
   roomId: string,
   value: unknown,
+  kind: TokenKind = "admin",
   now: number = Date.now(),
 ): boolean {
   if (!secret) return false;
@@ -85,5 +103,5 @@ export function checkToken(
 
   if (!Number.isFinite(expiresAt) || expiresAt <= now) return false;
 
-  return safeEqual(signature, sign(secret, roomId, expiresAt));
+  return safeEqual(signature, sign(secret, kind, roomId, expiresAt));
 }

@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { TRACK_MIME, decodeTrack, isTrackDrag } from "@/lib/dnd";
+import type { Track } from "@/lib/types";
 import { formatDuration } from "@/lib/format";
 import {
   AddIcon,
@@ -38,6 +40,8 @@ type Props = {
   onRemoveItem: (itemId: string) => Promise<void>;
   /** Mengganti nama playlist. Terbuka untuk semua orang. */
   onRename: (playlistId: string, name: string) => Promise<void>;
+  /** Lagu yang diseret dari beranda dan dijatuhkan ke sebuah playlist. */
+  onDropTrack: (playlistId: string, track: Track) => Promise<void>;
   /** Menambahkan satu lagu dari playlist ke antrean room. */
   onEnqueueTrack: (item: PlaylistItem) => Promise<void>;
   /**
@@ -105,6 +109,7 @@ function PlaylistList({
   onEnqueue,
   onPlayNow,
   onDelete,
+  onDropTrack,
   onOpen,
 }: Props & { onOpen: (id: string) => void }) {
   const [name, setName] = useState("");
@@ -121,6 +126,9 @@ function PlaylistList({
   const [pendingDelete, setPendingDelete] = useState<PlaylistWithCount | null>(
     null,
   );
+
+  /** Playlist yang sedang disorot karena ada lagu melayang di atasnya. */
+  const [dropOnId, setDropOnId] = useState<string | null>(null);
 
   return (
     <div className="space-y-5">
@@ -172,7 +180,36 @@ function PlaylistList({
           {playlists.map((playlist) => (
             <li
               key={playlist.id}
-              className="group flex items-center gap-3 rounded-lg px-2 py-2 transition hover:bg-[var(--color-surface-2)]"
+              /*
+                Lagu yang diseret dari beranda bisa dijatuhkan langsung ke
+                baris playlist. Sorotannya dinyalakan dari daftar jenis
+                muatan — getData tidak bisa dibaca saat dragover.
+              */
+              onDragOver={(event) => {
+                if (!isTrackDrag(event.dataTransfer)) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "copy";
+                setDropOnId(playlist.id);
+              }}
+              onDragLeave={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node)) {
+                  setDropOnId((prev) => (prev === playlist.id ? null : prev));
+                }
+              }}
+              onDrop={(event) => {
+                const track = decodeTrack(
+                  event.dataTransfer.getData(TRACK_MIME),
+                );
+                setDropOnId(null);
+                if (!track) return;
+                event.preventDefault();
+                void onDropTrack(playlist.id, track);
+              }}
+              className={`group flex items-center gap-3 rounded-lg px-2 py-2 transition ${
+                dropOnId === playlist.id
+                  ? "bg-[var(--color-accent)]/15 ring-2 ring-[var(--color-accent)]"
+                  : "hover:bg-[var(--color-surface-2)]"
+              }`}
             >
               {/* Seluruh area kiri bisa diklik untuk membuka isi playlist. */}
               <button

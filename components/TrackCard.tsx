@@ -1,6 +1,8 @@
 "use client";
 
+import { useState } from "react";
 import { AddIcon } from "./Icons";
+import { TRACK_MIME, encodeTrack } from "@/lib/dnd";
 import type { Track } from "@/lib/types";
 
 type Props = {
@@ -22,8 +24,29 @@ type Props = {
  * yang ada di kartu — dan tombolnya tidak perlu dibatasi siapa pun.
  */
 export function TrackCard({ track, note, pending, onAdd }: Props) {
+  const [dragging, setDragging] = useState(false);
+
   return (
-    <li className="group w-[160px] flex-none snap-start sm:w-[180px]">
+    <li
+      /*
+       * Bisa diseret ke antrean atau ke playlist.
+       *
+       * Muatannya memakai jenis MIME tersendiri (lihat lib/dnd.ts), BUKAN
+       * text/plain — jenis itu sudah dipakai antrean untuk id baris saat
+       * menata urutan, dan memakainya di sini akan membuat lagu yang
+       * dijatuhkan dibaca sebagai perintah memindahkan baris.
+       */
+      draggable
+      onDragStart={(event) => {
+        event.dataTransfer.effectAllowed = "copy";
+        event.dataTransfer.setData(TRACK_MIME, encodeTrack(track));
+        setDragging(true);
+      }}
+      onDragEnd={() => setDragging(false)}
+      className={`group w-[160px] flex-none cursor-grab snap-start active:cursor-grabbing sm:w-[180px] ${
+        dragging ? "opacity-40" : ""
+      }`}
+    >
       <button
         type="button"
         disabled={pending}

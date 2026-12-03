@@ -1,7 +1,13 @@
 import { notFound } from "next/navigation";
 import { RoomApp } from "@/components/RoomApp";
 import { RoomNotFound } from "@/components/RoomNotFound";
-import { adminEnabled, isAdminRequest } from "@/lib/auth";
+import { RoomGate } from "@/components/RoomGate";
+import {
+  adminEnabled,
+  entryRequired,
+  isAdminRequest,
+  mayEnterRoom,
+} from "@/lib/auth";
 import { isValidRoomId } from "@/lib/room-id";
 import { loadRoom } from "@/lib/room";
 
@@ -40,11 +46,14 @@ export default async function RoomPage({ params }: Props) {
    * Sebelumnya namanya dibentuk dengan mengkapitalkan id (`Room Kantor`), jadi
    * nama yang diatur pengatur lewat menu pengaturan tidak pernah terlihat.
    */
-  const [room, isAdmin, restrictionsOn] = await Promise.all([
-    loadRoom(roomId).catch(() => null),
-    isAdminRequest(roomId),
-    adminEnabled(roomId),
-  ]);
+  const [room, isAdmin, restrictionsOn, bolehMasuk, terkunci] =
+    await Promise.all([
+      loadRoom(roomId).catch(() => null),
+      isAdminRequest(roomId),
+      adminEnabled(roomId),
+      mayEnterRoom(roomId),
+      entryRequired(roomId),
+    ]);
 
   /*
    * Room yang belum ada TIDAK lagi dibuatkan.
@@ -57,6 +66,20 @@ export default async function RoomPage({ params }: Props) {
    * membuat room tersebut lewat form, lengkap dengan PIN dan pengaturnya.
    */
   if (!room) return <RoomNotFound roomId={roomId} />;
+
+  /*
+   * Gerbang PIN masuk.
+   *
+   * Diperiksa DI SERVER, sebelum RoomApp dirender sama sekali — kalau hanya
+   * disembunyikan di klien, isi room sudah terlanjur terkirim ke browser.
+   *
+   * Room tanpa PIN masuk tetap terbuka (lihat mayEnterRoom), dan pengatur
+   * room selalu boleh masuk — tanpa itu, pengatur yang baru memasang PIN masuk
+   * akan langsung terkunci keluar dari room-nya sendiri.
+   */
+  if (!bolehMasuk) {
+    return <RoomGate roomId={roomId} roomName={room.name} />;
+  }
 
   /*
    * Status wewenang dibaca DI SERVER, dari cookie HttpOnly.
@@ -75,6 +98,7 @@ export default async function RoomPage({ params }: Props) {
       roomName={room.name}
       isAdmin={isAdmin}
       adminEnabled={restrictionsOn}
+      entryRequired={terkunci}
     />
   );
 }

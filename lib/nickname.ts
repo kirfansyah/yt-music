@@ -118,3 +118,27 @@ export function getStoredPlaybackRate(): number {
 export function storePlaybackRate(rate: number): void {
   window.localStorage.setItem(RATE_KEY, String(rate));
 }
+
+/* ------------------------------------------------------------------ */
+/* Mode tampilan area utama: video atau lirik                          */
+/* ------------------------------------------------------------------ */
+
+const STAGE_KEY = "musik-kantor:stage";
+
+export type StageMode = "video" | "lyrics";
+
+/**
+ * Pilihan Video/Lirik — LOKAL per PC, sama seperti volume.
+ *
+ * Satu orang menonton video tidak memaksa 29 PC lain ikut menontonnya.
+ */
+export function getStoredStage(): StageMode {
+  if (typeof window === "undefined") return "video";
+  return window.localStorage.getItem(STAGE_KEY) === "lyrics"
+    ? "lyrics"
+    : "video";
+}
+
+export function storeStage(mode: StageMode): void {
+  window.localStorage.setItem(STAGE_KEY, mode);
+}

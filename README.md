@@ -100,19 +100,25 @@ Bagikan URL hasil deploy ke 30 PC. Selesai.
 
 ## Pemakaian
 
-> **WAJIB dijalankan sekali setelah update ini.** Tempel ulang seluruh
+> **WAJIB dijalankan ulang setelah update ini.** Tempel ulang seluruh
 > [`supabase/migrations/0001_init.sql`](supabase/migrations/0001_init.sql) di
 > **SQL Editor** Supabase (aman diulang).
 >
-> Yang dilakukannya: menambah kolom `rooms.created_by` dan `rooms.has_pin`, serta
-> **memindahkan PIN lama** dari baris `admin_pin` ke `admin_pin:kantor`. Tanpa
-> langkah terakhir itu, PIN yang sekarang berhenti berlaku dan pembatasan di room
-> `kantor` **mati diam-diam** — semua orang mendadak jadi pengatur, tanpa satu pun
-> pesan kesalahan.
+> Yang dilakukannya:
 >
-> Sebelum dijalankan, aplikasi tetap hidup: membuat room masih bisa (tanpa nama
-> pembuat), dan daftar room tampil tanpa ikon gembok. Yang tidak akan bekerja
-> adalah masuk sebagai pengatur di room `kantor`.
+> - tabel **`messages`** untuk chat, beserta grant, RLS, dan pendaftaran realtime
+> - mendaftarkan **`rooms`** ke publication realtime — tanpa itu, room yang
+>   dihapus atau diganti namanya tetap tampil di PC lain sampai di-refresh
+> - menambah kolom `rooms.created_by` dan `rooms.has_pin`
+> - **memindahkan PIN lama** dari baris `admin_pin` ke `admin_pin:kantor`
+>
+> Tanpa langkah terakhir itu, PIN yang sekarang berhenti berlaku dan pembatasan
+> di room `kantor` **mati diam-diam** — semua orang mendadak jadi pengatur,
+> tanpa satu pun pesan kesalahan.
+>
+> Sebelum dijalankan, sebagian besar aplikasi tetap hidup; yang tidak akan
+> bekerja adalah **chat** (tabelnya belum ada) dan **daftar room yang ikut
+> berubah sendiri**.
 
 - **Room**: URL `/room/kantor`. Mau room terpisah per divisi? Buat lewat menu
   nama room di header, atau buka `/room` untuk daftar semuanya. Id room harus
@@ -151,9 +157,24 @@ Bagikan URL hasil deploy ke 30 PC. Selesai.
   **Mirip dengan "<lagu>"** (radio YT Music dari lagu yang sedang diputar).
   Aksi di kartu hanya **antre**, terbuka untuk semua. Room yang belum punya
   riwayat menampilkan chip genre sebagai titik awal.
-- **Lirik**: tekan ikon lirik di player bar. Tampil **di area utama**, bukan
-  layar penuh — jadi player bar dan antrean tetap bisa dipakai sambil membaca
-  lirik. Baris yang sedang dinyanyikan disorot. Karena posisi pemutaran sudah disinkronkan ke
+- **Video atau Lirik**: saklar di atas area utama. **Video** menampilkan
+  videonya lengkap dengan kontrol bawaan YouTube — termasuk **picture-in-picture**
+  dan layar penuh. **Lirik** menampilkan lirik bersinkron; player bar dan antrean
+  tetap bisa dipakai di keduanya. Pilihannya **lokal per PC**.
+
+  Catatan yang disengaja: dengan kontrol YouTube menyala, siapa pun bisa
+  menggeser videonya SENDIRI — mesin sinkronisasi menariknya kembali dalam ~1
+  detik, jadi room tidak ikut rusak. Itu satu-satunya jalan ke PiP: videonya ada
+  di iframe lintas-origin, dan aplikasi ini tidak bisa memanggil PiP sendiri.
+- **Seret dan lepas**: kartu lagu di beranda bisa **diseret** ke panel antrean
+  atau ke baris playlist. Baris antrean bisa diseret ke **area tempat sampah**
+  yang muncul saat menyeret, untuk dikeluarkan. Dilepas di tempat lain tidak
+  menghapus apa pun — pengeluaran lagu tidak bisa dibatalkan, jadi niatnya harus
+  jelas.
+- **Chat**: tab keempat di panel kanan. Teks, **emoji besar**, **stiker
+  sendiri** (dari `public/stickers/`), dan **GIF**. Pesan bisa ditarik kembali
+  oleh pengirimnya; pengatur bisa menghapus pesan siapa pun. Riwayat dijaga di
+  200 pesan terakhir per room. Karena posisi pemutaran sudah disinkronkan ke
   clock server, **baris yang sama menyala di semua PC pada saat yang sama** —
   jadi bisa ditonton bareng di satu monitor. Gulir sendiri untuk membaca ke
   depan; gulir otomatis berhenti sebentar lalu menyusul kembali.
@@ -206,15 +227,29 @@ di HP hanya untuk pelanggan Premium. Memanggil `playVideo()` lagi tidak andal:
 panggilannya bisa mendarat selagi embed masih menyelesaikan jeda-nya lalu
 tertimpa, dan karena halaman jadi senyap, Chrome memperlambat timer-nya.
 
-Yang dikerjakan sebagai gantinya, dan ini menyelesaikan penyebab tersering di
-kantor — HP ditaruh di meja lalu layarnya mati:
+Yang dikerjakan — **upaya terbaik, bukan jaminan**:
 
+- **Mencoba melanjutkan** saat halaman tersembunyi: `playVideo()` dipanggil
+  ulang setelah jeda, sampai 5 kali dengan jeda menaik. Sengaja tidak dipanggil
+  seketika — panggilan yang bersamaan dengan `visibilitychange` bisa mendarat
+  selagi embed masih menyelesaikan jeda-nya sendiri lalu tertimpa.
 - **Wake Lock** menahan layar agar tidak tidur **selagi lagu berjalan**. Diminta
   ulang pada setiap `visibilitychange`, karena browser melepasnya sendiri saat
   halaman tersembunyi dan tidak mengembalikannya.
 - **Susul seketika saat kembali**: begitu tab terlihat lagi, posisi langsung
-  di-seek ke detik room — tidak menunggu siklus koreksi berikutnya, yang akan
-  membuat beberapa detik pertama terdengar dari posisi yang salah.
+  di-seek ke detik room — tidak menunggu siklus koreksi berikutnya.
+
+Hasilnya per platform, dinyatakan apa adanya:
+
+| Keadaan | Hasil |
+|---|---|
+| Android (Chrome/Edge), browser di-minimize | **sering berhasil** |
+| iPhone (semua browser di iOS), di-minimize | **tidak bisa** — iOS menghentikan audio iframe lintas-origin di latar |
+| Browser **ditutup**, perangkat mana pun | **tidak mungkin** — halamannya sudah tidak ada |
+
+Supaya musik kantor tidak pernah putus: biarkan **satu PC tetap terbuka**. Room
+ini tersinkron, jadi PC itulah yang membunyikan musiknya dan HP cukup jadi
+remote.
 
 **Equalizer.** Butuh Web Audio API memegang audionya, dan
 `createMediaElementSource` pada media lintas-origin menghasilkan **senyap**
@@ -229,10 +264,26 @@ bass/treble yang tidak mengubah apa pun sengaja TIDAK dipasang.
 
 ---
 
-## Wewenang — satu pengatur per room
+## Wewenang — dua tingkat, per room
 
-**Setiap room punya pengaturnya sendiri, dengan PIN sendiri.** Pengatur room A
-tidak punya wewenang apa pun di room B.
+**Setiap room punya dua PIN sendiri.** Pengatur room A tidak punya wewenang apa
+pun di room B.
+
+| Tingkat | Untuk apa | Cookie |
+|---|---|---|
+| **PIN masuk** | boleh membuka room & ikut mendengarkan | `mk_entry_<roomId>` |
+| **PIN pengatur** | memutar, menjeda, menata, mengatur room | `mk_admin_<roomId>` |
+
+PIN masuk **opsional**: room tanpa PIN masuk terbuka untuk siapa pun yang tahu
+alamatnya — itu keadaan room lama, dan membuatnya tertutup diam-diam akan
+mengunci orang keluar dari room yang selama ini mereka pakai. Pengatur bisa
+memasangnya lewat **Pengaturan room → PIN masuk**.
+
+> **Batas yang perlu dinyatakan:** PIN masuk mengunci **aplikasinya**, bukan
+> datanya. Browser membaca Supabase langsung dengan anon key — yang memang
+> diperlukan agar realtime bekerja — jadi orang yang memegang anon key tetap
+> bisa membaca antrean room mana pun lewat `curl`. Untuk menghentikan orang
+> berpindah-pindah room: cukup. Sebagai rahasia: tidak.
 
 Cara mendapatkannya:
 
@@ -395,6 +446,23 @@ curl -X POST localhost:3000/api/room/kantor/queue   -H 'Content-Type: applicatio
 
 ---
 
+### Satu-satunya hal yang menghubungi pihak luar selain YouTube
+
+**Pencarian GIF di chat** mengirim kata kuncinya ke Tenor (atau Giphy), dan
+setiap GIF yang tampil di chat diunduh oleh setiap PC langsung dari server
+mereka — jadi mereka melihat alamat IP kantor. API key-nya tetap di server dan
+tidak pernah sampai ke browser, tapi itu tidak mengubah fakta di atas.
+
+Fiturnya **tidak aktif** kecuali `GIF_API_KEY` diisi. Tanpa itu, tab GIF
+menampilkan keterangan "belum diatur", sementara **emoji** dan **stiker
+sendiri** tetap berjalan tanpa menghubungi siapa pun.
+
+Host GIF yang diterima dibatasi daftar-putih **di server** sebelum disimpan.
+Tanpa itu, satu pesan `kind: "gif"` berisi URL apa pun akan membuat seluruh PC
+di room mengunduh dari alamat pilihan pengirim.
+
+---
+
 ## Arsitektur sinkronisasi
 
 Tiga hal di bawah ini yang membuat sinkronisasi benar-benar terasa tepat.
@@ -449,7 +517,7 @@ langkah**, bukan tiga puluh.
 ## Pengujian
 
 ```bash
-npm test         # 137 unit test: sinkronisasi, antrean, wewenang, lirik, PIN
+npm test         # 177 unit test: sinkronisasi, antrean, wewenang, lirik, PIN
 npm run build    # produksi + typecheck
 npm run db:check # validasi migration terhadap Postgres sungguhan (butuh Docker)
 npm run check:browser  # perilaku di browser sungguhan (butuh Chrome + dev server)

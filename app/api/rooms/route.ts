@@ -13,7 +13,14 @@ const PIN_MIN = 4;
 const PIN_MAX = 64;
 const NAME_MAX = 60;
 
-type Body = { roomId?: string; name?: string; pin?: string; nickname?: string };
+type Body = {
+  roomId?: string;
+  name?: string;
+  pin?: string;
+  /** PIN masuk. Opsional — room tanpa itu terbuka untuk semua. */
+  entryPin?: string;
+  nickname?: string;
+};
 
 /**
  * POST — membuat room baru.
@@ -61,8 +68,20 @@ export async function POST(request: Request) {
     return errorResponse(error, "rooms:POST");
   }
 
+  const entryPin =
+    typeof body?.entryPin === "string" ? body.entryPin.trim() : "";
+
+  if (entryPin && (entryPin.length < PIN_MIN || entryPin.length > PIN_MAX)) {
+    return NextResponse.json(
+      { error: `PIN masuk harus ${PIN_MIN}–${PIN_MAX} karakter.` },
+      { status: 400 },
+    );
+  }
+
   try {
     await setRoomPin(roomId, pin);
+    // PIN masuk dipasang hanya bila diisi: room tanpa itu memang terbuka.
+    if (entryPin) await setRoomPin(roomId, entryPin, "entry");
   } catch (error) {
     /*
      * Room sudah terlanjur dibuat tapi PIN gagal tersimpan.
