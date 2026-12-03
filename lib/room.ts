@@ -126,10 +126,10 @@ export async function loadRoom(roomId: string): Promise<RoomRow | null> {
 /**
  * Membuat room BARU. Melempar RoomExistsError bila id-nya sudah dipakai.
  *
- * Beda dari ensureRoom, dan bedanya penting: ensureRoom sengaja diam saja bila
- * room sudah ada, karena ia dipanggil pada setiap pemuatan halaman. Di sini
- * justru kebalikannya yang dibutuhkan — orang yang membuat room akan menjadi
- * pengaturnya, jadi "room ini ternyata sudah ada" HARUS menjadi penolakan.
+ * Ini SATU-SATUNYA jalan room bisa terbentuk. Dulu ada `ensureRoom` yang
+ * membuat room diam-diam pada setiap pemuatan halaman; fungsi itu sudah
+ * dihapus, karena orang yang membuat room akan menjadi pengaturnya — jadi
+ * "room ini ternyata sudah ada" HARUS menjadi penolakan, bukan didiamkan.
  * Kalau tidak, seseorang bisa mengetik id room orang lain di form pembuatan,
  * lalu memasang PIN-nya sendiri di room yang bukan miliknya.
  */
@@ -212,29 +212,28 @@ export async function deleteRoom(roomId: string): Promise<void> {
   if (error) throw error;
 }
 
-/** Membuat room beserta barisan state-nya bila belum ada. */
-export async function ensureRoom(roomId: string): Promise<void> {
-  const admin = getSupabaseAdmin();
-
-  // ignoreDuplicates penting di kedua upsert: tanpa itu, setiap pemuatan
-  // halaman akan MENIMPA baris yang sudah ada — nama room yang sudah diatur
-  // akan tergantikan oleh id-nya, dan room_state yang sedang berjalan akan
-  // direset ke posisi nol.
-  const { error: roomError } = await admin
+/**
+ * Memastikan room-nya ADA. Melempar RoomNotFoundError bila tidak.
+ *
+ * Menggantikan `ensureRoom` yang dulu MEMBUAT room bila belum ada. Fungsi itu
+ * dipanggil dari GET antrean, sehingga membuka `/room/apa-saja` di browser
+ * cukup untuk melahirkan room baru — room terbentuk dari salah ketik, dari
+ * crawler, dari siapa pun yang menebak URL.
+ *
+ * `ensureRoom` dihapus seluruhnya, bukan sekadar tidak dipanggil lagi: fungsi
+ * yang tertinggal akan dipakai lagi suatu hari dan lubangnya terbuka kembali.
+ * Pembuatan room sekarang HANYA lewat `createRoom`, yang menolak id yang sudah
+ * dipakai dan sekaligus menetapkan pengaturnya.
+ */
+export async function requireRoom(roomId: string): Promise<void> {
+  const { data, error } = await getSupabaseAdmin()
     .from("rooms")
-    .upsert(
-      { id: roomId, name: roomId },
-      { onConflict: "id", ignoreDuplicates: true },
-    );
-  if (roomError) throw roomError;
+    .select("id")
+    .eq("id", roomId)
+    .maybeSingle();
 
-  const { error: stateError } = await admin
-    .from("room_state")
-    .upsert(
-      { room_id: roomId },
-      { onConflict: "room_id", ignoreDuplicates: true },
-    );
-  if (stateError) throw stateError;
+  if (error) throw error;
+  if (!data) throw new RoomNotFoundError(roomId);
 }
 
 /* ------------------------------------------------------------------ */
@@ -412,10 +411,17 @@ export async function canDeleteOwnItem(
   });
 }
 
+/**
+ * Mengeluarkan satu lagu dari antrean, dan mengembalikan judulnya.
+ *
+ * Judulnya dibutuhkan riwayat aksi. Sebelumnya `queue_remove` dicatat TANPA
+ * detail, jadi riwayatnya berbunyi "mengeluarkan lagu dari antrean" tanpa
+ * menyebut lagu apa — tercatat, tapi tidak bisa dipakai menelusuri apa pun.
+ */
 export async function removeFromQueue(
   roomId: string,
   itemId: string,
-): Promise<void> {
+): Promise<{ title: string } | null> {
   const state = await loadState(roomId);
 
   // Menghapus lagu yang sedang diputar artinya maju ke lagu berikutnya dulu,
@@ -424,12 +430,15 @@ export async function removeFromQueue(
     await advanceRoom(roomId, null);
   }
 
-  const { error } = await getSupabaseAdmin()
+  const { data, error } = await getSupabaseAdmin()
     .from("queue_items")
     .delete()
     .eq("room_id", roomId)
-    .eq("id", itemId);
+    .eq("id", itemId)
+    .select("title")
+    .maybeSingle();
   if (error) throw error;
+  return data ? { title: data.title as string } : null;
 }
 
 /**

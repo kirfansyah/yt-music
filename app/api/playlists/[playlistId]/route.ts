@@ -4,6 +4,7 @@ import {
   deletePlaylist,
   enqueuePlaylist,
   removeTrackFromPlaylist,
+  renamePlaylist,
 } from "@/lib/playlists";
 import { playPlaylistNow, playTrackNow } from "@/lib/room";
 import { errorResponse, readJson, sanitizeNickname } from "@/lib/api-helpers";
@@ -91,12 +92,15 @@ export async function POST(request: Request, { params }: Params) {
             { status: 400 },
           );
         }
-        await removeTrackFromPlaylist(body.itemId);
+        const removed = await removeTrackFromPlaylist(body.itemId);
 
         logIfRoom(body.roomId, {
           actor: sanitizeNickname(body.nickname),
           isAdmin: body.roomId ? await isAdminRequest(body.roomId) : false,
           action: "playlist_remove_track",
+          // Judulnya ikut dicatat; tanpa itu riwayatnya hanya berbunyi
+          // "mengeluarkan lagu dari playlist" tanpa menyebut lagu apa.
+          detail: removed?.title ?? null,
         });
 
         return NextResponse.json({ ok: true });
@@ -224,13 +228,86 @@ export async function POST(request: Request, { params }: Params) {
  * PlaylistPanel). Dialog itu mencegah kekeliruan, BUKAN pembatasan wewenang —
  * siapa pun yang memanggil endpoint ini langsung tetap diizinkan.
  */
-export async function DELETE(_request: Request, { params }: Params) {
+export async function DELETE(request: Request, { params }: Params) {
   const { playlistId } = await params;
 
+  /*
+   * roomId dan nickname datang dari query string, bukan body.
+   *
+   * Permintaan DELETE boleh punya body menurut spesifikasi, tapi `fetch`
+   * mengirimnya dengan tidak konsisten antar browser dan sebagian proxy
+   * membuangnya. Query string selalu sampai.
+   *
+   * Keduanya HANYA untuk pencatatan riwayat. Penghapusannya sendiri tidak
+   * bergantung pada keduanya, jadi permintaan tanpa query tetap berhasil —
+   * hanya tidak tercatat ke room mana pun.
+   */
+  const url = new URL(request.url);
+  const roomId = url.searchParams.get("roomId") ?? undefined;
+  const nickname = url.searchParams.get("nickname");
+
   try {
-    await deletePlaylist(playlistId);
+    const deleted = await deletePlaylist(playlistId);
+
+    // Dicatat SETELAH penghapusan berhasil, dan memakai nama yang dikembalikan
+    // penghapusan itu sendiri — bukan nama yang dikirim klien, yang bisa saja
+    // sudah tidak sesuai.
+    logIfRoom(roomId, {
+      actor: sanitizeNickname(nickname),
+      isAdmin: roomId ? await isAdminRequest(roomId) : false,
+      action: "playlist_delete",
+      detail: deleted?.name ?? null,
+    });
+
     return NextResponse.json({ ok: true });
   } catch (error) {
     return errorResponse(error, "playlists:[id]:DELETE");
+  }
+}
+
+type PatchBody = { name?: string; roomId?: string; nickname?: string };
+
+/**
+ * PATCH — mengganti nama playlist.
+ *
+ * TERBUKA UNTUK SEMUA ORANG, sejalan dengan buat/isi/hapus playlist yang sudah
+ * terbuka. Yang tetap dikunci hanyalah yang menyela pemutaran bersama
+ * (playNow/playTrackNow).
+ */
+export async function PATCH(request: Request, { params }: Params) {
+  const { playlistId } = await params;
+  const body = await readJson<PatchBody>(request);
+
+  const name = body?.name?.trim().slice(0, 80);
+  if (!name) {
+    return NextResponse.json(
+      { error: "Nama playlist tidak boleh kosong." },
+      { status: 400 },
+    );
+  }
+
+  try {
+    const result = await renamePlaylist(playlistId, name);
+    if (!result) {
+      return NextResponse.json(
+        { error: "Playlist tidak ditemukan." },
+        { status: 404 },
+      );
+    }
+
+    // Tidak dicatat bila namanya tidak benar-benar berubah, supaya riwayat
+    // tidak terisi baris kosong setiap kali kolom nama dibuka lalu ditutup.
+    if (result.from !== result.to) {
+      logIfRoom(body?.roomId, {
+        actor: sanitizeNickname(body?.nickname),
+        isAdmin: body?.roomId ? await isAdminRequest(body.roomId) : false,
+        action: "playlist_rename",
+        detail: `${result.from} → ${result.to}`,
+      });
+    }
+
+    return NextResponse.json({ ok: true, name: result.to });
+  } catch (error) {
+    return errorResponse(error, "playlists:[id]:PATCH");
   }
 }

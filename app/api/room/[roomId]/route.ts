@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { deleteRoom, loadRoom, renameRoom } from "@/lib/room";
-import { setRoomPin } from "@/lib/admin-pin";
+import { clearRoomPin } from "@/lib/admin-pin";
 import { requireAdmin } from "@/lib/auth";
 import { errorResponse, readJson, sanitizeNickname } from "@/lib/api-helpers";
 import { isValidRoomId } from "@/lib/room-id";
@@ -88,10 +88,31 @@ export async function DELETE(request: Request, { params }: Params) {
   }
 
   try {
-    // PIN dicabut lebih dulu. app_settings tidak punya foreign key ke rooms,
-    // jadi barisnya tidak ikut terhapus sendiri — dan PIN yang tertinggal akan
-    // diwarisi siapa pun yang membuat ulang room dengan id yang sama.
-    await setRoomPin(roomId, null);
+    /*
+     * Baris PIN dihapus sepenuhnya, bukan sekadar dikosongkan nilainya.
+     *
+     * `app_settings` tidak punya foreign key ke `rooms`, jadi barisnya tidak
+     * ikut terhapus lewat cascade. Dua alasan ini harus dibereskan sekaligus:
+     * PIN yang tertinggal akan diwarisi siapa pun yang membuat ulang room
+     * dengan id yang sama, dan baris yang hanya dikosongkan akan menumpuk satu
+     * per room yang pernah dihapus tanpa pernah dibersihkan.
+     */
+    await clearRoomPin(roomId);
+
+    /*
+     * SENGAJA dicatat ke log server, bukan ke activity_log.
+     *
+     * `activity_log.room_id` punya `on delete cascade`, jadi baris "room
+     * dihapus" akan ikut terhapus bersama room yang dicatatnya — tercatat
+     * sesaat lalu lenyap bersama bukti yang dicari. Log server bertahan;
+     * baris database yang pasti hilang hanya memberi rasa aman palsu.
+     */
+    console.warn(
+      `[room:DELETE] room "${roomId}" dihapus oleh ` +
+        `"${sanitizeNickname(new URL(request.url).searchParams.get("nickname"))}" ` +
+        `pada ${new Date().toISOString()}`,
+    );
+
     await deleteRoom(roomId);
     return NextResponse.json({ ok: true });
   } catch (error) {

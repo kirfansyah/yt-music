@@ -191,9 +191,27 @@ export async function PUT(request: Request, { params }: Params) {
 }
 
 /** DELETE — keluar dari mode pengatur di room ini saja. */
-export async function DELETE(_request: Request, { params }: Params) {
+export async function DELETE(request: Request, { params }: Params) {
   const { roomId } = await params;
   if (!isValidRoomId(roomId)) return badRoom();
+
+  /*
+   * Dicatat SEBELUM cookienya dihapus.
+   *
+   * `isAdminRequest` membaca cookie yang sama, jadi mencatat sesudahnya akan
+   * menghasilkan is_admin=false — baris riwayat yang berbunyi "bukan pengatur
+   * keluar dari mode pengatur", yang jelas tidak masuk akal.
+   */
+  const wasAdmin = await isAdminRequest(roomId);
+  if (wasAdmin) {
+    logActivity(roomId, {
+      actor: sanitizeNickname(
+        new URL(request.url).searchParams.get("nickname"),
+      ),
+      isAdmin: true,
+      action: "admin_logout",
+    });
+  }
 
   const response = NextResponse.json({ isAdmin: false });
   // maxAge 0 menghapus cookie-nya. Cookie room lain tidak disentuh, jadi orang

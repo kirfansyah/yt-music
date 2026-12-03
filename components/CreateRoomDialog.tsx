@@ -7,6 +7,14 @@ import { isValidRoomId, slugifyRoomName } from "@/lib/room-id";
 
 type Props = {
   nickname: string | null;
+  /**
+   * Id yang sudah diketik orangnya di alamat, dipakai halaman "room belum ada".
+   *
+   * Ketika diisi, kolom id dianggap SUDAH disunting manual — jadi ia tidak lagi
+   * mengikuti nama room yang diketik belakangan. Kalau tidak, id yang sengaja
+   * dituju orangnya akan tertimpa oleh slug dari nama room.
+   */
+  initialRoomId?: string;
   onClose: () => void;
 };
 
@@ -24,13 +32,17 @@ const PIN_MIN = 4;
  * ditampilkan di sini hanyalah pemeriksaan awal; server memeriksanya lagi,
  * karena validasi di browser bukan kontrol akses.
  */
-export function CreateRoomDialog({ nickname, onClose }: Props) {
+export function CreateRoomDialog({
+  nickname,
+  initialRoomId,
+  onClose,
+}: Props) {
   const router = useRouter();
 
   const [name, setName] = useState("");
-  const [roomId, setRoomId] = useState("");
+  const [roomId, setRoomId] = useState(initialRoomId ?? "");
   /** Selama belum disunting manual, id mengikuti nama. */
-  const [idTouched, setIdTouched] = useState(false);
+  const [idTouched, setIdTouched] = useState(Boolean(initialRoomId));
   const [pin, setPin] = useState("");
   const [pinConfirm, setPinConfirm] = useState("");
   const [error, setError] = useState<string | null>(null);

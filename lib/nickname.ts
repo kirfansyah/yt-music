@@ -89,3 +89,32 @@ export function getStoredPanelWidth(): number {
 export function storePanelWidth(width: number): void {
   window.localStorage.setItem(PANEL_WIDTH_KEY, String(clampPanelWidth(width)));
 }
+
+/* ------------------------------------------------------------------ */
+/* Kecepatan putar                                                     */
+/* ------------------------------------------------------------------ */
+
+const RATE_KEY = "musik-kantor:playbackRate";
+
+/** Pilihan kecepatan yang ditawarkan panel suara. */
+export const PLAYBACK_RATES = [0.75, 1, 1.25] as const;
+
+/**
+ * Kecepatan putar tersimpan — LOKAL per PC, sama seperti volume.
+ *
+ * Nilainya dibatasi ke daftar yang ditawarkan. localStorage bisa berisi apa
+ * saja (termasuk hasil suntingan manual), dan kecepatan di luar 0.25–2 ditolak
+ * player YouTube secara DIAM: kecepatannya tidak berubah dan tidak ada
+ * petunjuk apa pun kenapa.
+ */
+export function getStoredPlaybackRate(): number {
+  if (typeof window === "undefined") return 1;
+  const parsed = Number.parseFloat(
+    window.localStorage.getItem(RATE_KEY) ?? "1",
+  );
+  return (PLAYBACK_RATES as readonly number[]).includes(parsed) ? parsed : 1;
+}
+
+export function storePlaybackRate(rate: number): void {
+  window.localStorage.setItem(RATE_KEY, String(rate));
+}

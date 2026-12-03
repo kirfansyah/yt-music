@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { createPlaylist } from "@/lib/playlists";
-import { ensureRoom } from "@/lib/room";
+import { requireRoom } from "@/lib/room";
 import { errorResponse, readJson, sanitizeNickname } from "@/lib/api-helpers";
 import { isAdminRequest } from "@/lib/auth";
 import { logActivity } from "@/lib/activity";
@@ -35,7 +35,8 @@ export async function POST(request: Request) {
   }
 
   try {
-    await ensureRoom(roomId);
+    // Playlist hanya bisa dibuat di room yang memang ada.
+    await requireRoom(roomId);
     const playlist = await createPlaylist(
       roomId,
       name,

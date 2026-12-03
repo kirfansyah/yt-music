@@ -247,6 +247,54 @@ try {
       `Boolean(document.querySelector('[title="Tutup lirik (Esc)"]'))`,
     );
     check(open, "klik tombol lirik membuka tampilan lirik");
+
+    /*
+     * Lirik TIDAK BOLEH menutupi player bar.
+     *
+     * Dulu ia `fixed inset-0`, dan itu menghilangkan seluruh kontrol pemutaran
+     * selama lirik terbuka — justru hal yang paling dibutuhkan saat
+     * mendengarkan. Sekarang ia dirender di dalam <main>, dan penjaga ini
+     * memastikannya tidak kembali menjadi lapisan layar penuh.
+     *
+     * Jumlah <footer> ikut dijaga tetap satu: sempat ada dua (player bar dan
+     * atribusi lirik), dan `querySelector('footer')` lalu mengembalikan yang
+     * salah sehingga pengukuran menyimpulkan player bar hilang.
+     */
+    const tataLetak = await run(`(() => {
+      const footer = document.querySelector('footer');
+      const fr = footer ? footer.getBoundingClientRect() : null;
+      // Dicuplik di TENGAH: pojok kiri bawah ditempati indikator mode
+      // pengembangan Next.js, yang tidak pernah ada di produksi.
+      const titik = fr
+        ? document.elementFromPoint(fr.left + fr.width / 2, fr.top + fr.height / 2)
+        : null;
+      const penutup = [...document.querySelectorAll('body *')].filter((el) => {
+        const cs = getComputedStyle(el);
+        if (cs.position !== 'fixed') return false;
+        const r = el.getBoundingClientRect();
+        return r.width >= window.innerWidth * 0.9 && r.height >= window.innerHeight * 0.9;
+      }).length;
+      return {
+        jumlahFooter: document.querySelectorAll('footer').length,
+        penutup,
+        terjangkau: Boolean(footer && titik && footer.contains(titik)),
+      };
+    })()`);
+
+    check(
+      tataLetak.jumlahFooter === 1,
+      "halaman hanya punya satu footer",
+      `${tataLetak.jumlahFooter} footer`,
+    );
+    check(
+      tataLetak.penutup === 0,
+      "lirik tidak menjadi lapisan layar penuh",
+      `${tataLetak.penutup} elemen fixed menutupi layar`,
+    );
+    check(
+      tataLetak.terjangkau,
+      "player bar tetap bisa ditekan saat lirik terbuka",
+    );
   }
 
   console.log("\n==> [4/5] Pintasan keyboard tidak boleh menyala saat mengetik");

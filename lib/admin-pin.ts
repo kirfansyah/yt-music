@@ -158,6 +158,30 @@ export async function getRoomPin(roomId: string): Promise<string | null> {
 }
 
 /**
+ * Menghapus baris PIN sebuah room sepenuhnya.
+ *
+ * Beda dari `setRoomPin(roomId, null)`, dan bedanya nyata: yang itu hanya
+ * mengosongkan kolom `value` sehingga BARISNYA TETAP TERTINGGAL. Secara
+ * wewenang keduanya sama-sama berarti "room tanpa PIN", tapi baris yang
+ * tertinggal menumpuk satu per room yang pernah dihapus, dan tidak akan pernah
+ * dibersihkan siapa pun.
+ *
+ * Dipakai saat room dihapus. `app_settings` tidak punya foreign key ke `rooms`,
+ * jadi barisnya tidak ikut terhapus sendiri lewat cascade.
+ */
+export async function clearRoomPin(roomId: string): Promise<void> {
+  if (!isValidRoomId(roomId)) return;
+
+  const { error } = await getSupabaseAdmin()
+    .from("app_settings")
+    .delete()
+    .eq("key", pinKey(roomId));
+  if (error) throw error;
+
+  invalidatePinCache(roomId);
+}
+
+/**
  * Menyimpan PIN sebuah room.
  *
  * Mengirim `null` mencabut PIN, yang berarti room itu kembali terbuka untuk

@@ -4,6 +4,10 @@ import { useCallback, useState } from "react";
 import { formatDuration } from "@/lib/format";
 import { resolveDropNeighbours, type DropPosition } from "@/lib/queue-order";
 import { DownIcon, GripIcon, TrashIcon, UpIcon } from "./Icons";
+import { AddToPlaylistButton } from "./AddToPlaylistButton";
+import { trackFromQueueItem } from "@/lib/track";
+import type { PlaylistWithCount } from "@/hooks/usePlaylists";
+import type { Track } from "@/lib/types";
 import type { QueueItem } from "@/lib/types";
 
 type Props = {
@@ -27,6 +31,15 @@ type Props = {
     prevItemId: string | null,
     nextItemId: string | null,
   ) => void;
+  /**
+   * Menyimpan lagu antrean ke playlist — terbuka untuk semua orang.
+   *
+   * Memakai AddToPlaylistButton yang sama dengan hasil pencarian dan player
+   * bar, jadi menunya tidak mungkin berbeda perilaku di tiga tempat itu.
+   */
+  playlists: PlaylistWithCount[];
+  onAddToPlaylist: (playlistId: string, track: Track) => Promise<void>;
+  onCreatePlaylist: (name: string) => Promise<string | null>;
 };
 
 type DropTarget = { id: string; position: DropPosition };
@@ -39,6 +52,9 @@ export function Queue({
   canRemove,
   onRemove,
   onReorder,
+  playlists,
+  onAddToPlaylist,
+  onCreatePlaylist,
 }: Props) {
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
@@ -133,9 +149,18 @@ export function Queue({
               accent
               subtitle={`${currentItem.artist} • ditambahkan oleh ${currentItem.added_by}`}
               trailing={
-                <span className="flex-none text-xs tabular-nums text-[var(--color-muted)]">
-                  {formatDuration(currentItem.duration_ms)}
-                </span>
+                <div className="flex flex-none items-center gap-0.5">
+                  <span className="text-xs tabular-nums text-[var(--color-muted)]">
+                    {formatDuration(currentItem.duration_ms)}
+                  </span>
+                  <AddToPlaylistButton
+                    track={trackFromQueueItem(currentItem)}
+                    playlists={playlists}
+                    onAdd={onAddToPlaylist}
+                    onCreate={onCreatePlaylist}
+                    className="rounded-full p-1.5 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-3)] hover:text-[var(--color-text)]"
+                  />
+                </div>
               }
             />
           </ul>
@@ -190,6 +215,16 @@ export function Queue({
                       <span className="mr-1 text-xs tabular-nums text-[var(--color-muted)]">
                         {formatDuration(item.duration_ms)}
                       </span>
+
+                      {/* Terbuka untuk semua: menyimpan ke playlist tidak
+                          mengubah apa yang sedang didengar siapa pun. */}
+                      <AddToPlaylistButton
+                        track={trackFromQueueItem(item)}
+                        playlists={playlists}
+                        onAdd={onAddToPlaylist}
+                        onCreate={onCreatePlaylist}
+                        className="rounded-full p-1.5 text-[var(--color-muted)] opacity-0 transition hover:bg-[var(--color-surface-3)] hover:text-[var(--color-text)] group-hover:opacity-100"
+                      />
 
                       {/*
                         Tombol panah tetap ada untuk pengatur: drag-and-drop

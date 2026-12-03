@@ -36,6 +36,8 @@ type Props = {
   ) => Promise<{ items: PlaylistItem[]; error: string | null }>;
   /** Mengeluarkan satu lagu dari playlist. */
   onRemoveItem: (itemId: string) => Promise<void>;
+  /** Mengganti nama playlist. Terbuka untuk semua orang. */
+  onRename: (playlistId: string, name: string) => Promise<void>;
   /** Menambahkan satu lagu dari playlist ke antrean room. */
   onEnqueueTrack: (item: PlaylistItem) => Promise<void>;
   /**
@@ -79,6 +81,7 @@ export function PlaylistPanel(props: Props) {
         onEnqueueAll={() => props.onEnqueue(openPlaylist.id)}
         onPlayTrackNow={props.onPlayTrackNow}
         onPlayAllNow={() => props.onPlayNow(openPlaylist.id)}
+        onRename={props.onRename}
         isAdmin={props.isAdmin}
         changeToken={props.changeToken}
       />
@@ -263,6 +266,7 @@ function PlaylistDetail({
   onEnqueueAll,
   onPlayTrackNow,
   onPlayAllNow,
+  onRename,
   isAdmin,
   changeToken,
 }: {
@@ -277,9 +281,35 @@ function PlaylistDetail({
   onEnqueueAll: () => void;
   onPlayTrackNow: Props["onPlayTrackNow"];
   onPlayAllNow: () => void;
+  onRename: Props["onRename"];
 }) {
   const [items, setItems] = useState<PlaylistItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  /*
+   * Penyuntingan nama di tempat.
+   *
+   * `draft` sengaja disetel ulang dari `playlist.name` setiap kali penyuntingan
+   * dibuka, bukan disimpan terus-menerus: kalau orang lain mengganti nama
+   * playlist ini lewat realtime selagi kolomnya tertutup, draft yang basi akan
+   * menimpanya kembali begitu disimpan.
+   */
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+
+  const beginEdit = useCallback(() => {
+    setDraft(playlist.name);
+    setEditing(true);
+  }, [playlist.name]);
+
+  const commitName = useCallback(async () => {
+    const trimmed = draft.trim();
+    setEditing(false);
+    // Nama kosong atau tidak berubah tidak dikirim sama sekali. Server
+    // memeriksa hal yang sama lagi — ini hanya menghindari permintaan sia-sia.
+    if (!trimmed || trimmed === playlist.name) return;
+    await onRename(playlist.id, trimmed);
+  }, [draft, playlist.id, playlist.name, onRename]);
 
   const load = useCallback(async () => {
     const result = await onLoadItems(playlist.id);
@@ -317,8 +347,40 @@ function PlaylistDetail({
         </button>
 
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-semibold">{playlist.name}</p>
-          <p className="truncate text-xs text-[var(--color-muted)]">
+          {editing ? (
+            <input
+              value={draft}
+              autoFocus
+              maxLength={80}
+              aria-label="Nama playlist"
+              onChange={(event) => setDraft(event.target.value)}
+              onBlur={() => void commitName()}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void commitName();
+                }
+                // Escape membatalkan TANPA menyimpan. Tanpa ini satu-satunya
+                // jalan keluar adalah menyimpan, termasuk saat kolomnya dibuka
+                // tidak sengaja.
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setEditing(false);
+                }
+              }}
+              className="w-full min-w-0 rounded border border-[var(--color-accent)] bg-[var(--color-surface-2)] px-2 py-1 text-sm font-semibold outline-none"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={beginEdit}
+              title="Klik untuk mengganti nama playlist"
+              className="block w-full min-w-0 truncate rounded px-1 py-0.5 text-left text-sm font-semibold transition hover:bg-[var(--color-surface-2)]"
+            >
+              {playlist.name}
+            </button>
+          )}
+          <p className="truncate px-1 text-xs text-[var(--color-muted)]">
             {items ? `${items.length} lagu` : "memuat..."} • oleh{" "}
             {playlist.created_by}
           </p>

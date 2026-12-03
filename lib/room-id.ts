@@ -2,8 +2,8 @@
  * Bentuk id room yang sah.
  *
  * Sebelumnya id room sama sekali tidak divalidasi: `app/room/[roomId]/page.tsx`
- * menerima string apa pun dari URL dan `ensureRoom` membuatnya begitu saja.
- * Itu masih bisa dimaklumi ketika id room hanya menjadi kunci baris database.
+ * menerima string apa pun dari URL dan room-nya dibuatkan begitu saja. Itu
+ * masih bisa dimaklumi ketika id room hanya menjadi kunci baris database.
  *
  * Sekarang TIDAK lagi: nama cookie sesi pengatur diturunkan dari id room
  * (`mk_admin_<roomId>`). Nama cookie tidak boleh mengandung spasi, titik koma,

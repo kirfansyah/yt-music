@@ -1,13 +1,15 @@
 import { NextResponse } from "next/server";
-import { reportUnplayable } from "@/lib/room";
-import { errorResponse, readJson } from "@/lib/api-helpers";
+import { loadItem, reportUnplayable } from "@/lib/room";
+import { errorResponse, readJson, sanitizeNickname } from "@/lib/api-helpers";
+import { isAdminRequest } from "@/lib/auth";
+import { logActivity } from "@/lib/activity";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 type Params = { params: Promise<{ roomId: string }> };
 
-type Body = { itemId?: string };
+type Body = { itemId?: string; nickname?: string };
 
 /**
  * POST — melaporkan bahwa sebuah lagu tidak bisa diputar.
@@ -29,7 +31,29 @@ export async function POST(request: Request, { params }: Params) {
   }
 
   try {
+    /*
+     * Judul dibaca SEBELUM ditandai. Lagu ini tidak dihapus — hanya ditandai
+     * `unplayable` — tapi membacanya lebih dulu membuat urutannya sama dengan
+     * jalur hapus lainnya, dan tetap benar seandainya nanti ikut dihapus.
+     */
+    const item = await loadItem(body.itemId);
     const state = await reportUnplayable(roomId, body.itemId);
+
+    /*
+     * Dicatat karena inilah satu-satunya sebab antrean bisa melompati sebuah
+     * lagu tanpa ada yang menekan apa pun. Tanpa jejaknya, lagu yang hilang
+     * dari antrean terlihat seperti ada yang menghapusnya diam-diam.
+     *
+     * isAdmin dibaca apa adanya: pelaporan ini dipicu browser siapa pun yang
+     * kebetulan memutarnya, bukan aksi istimewa.
+     */
+    logActivity(roomId, {
+      actor: sanitizeNickname(body.nickname),
+      isAdmin: await isAdminRequest(roomId),
+      action: "queue_unplayable",
+      detail: item?.title ?? null,
+    });
+
     return NextResponse.json({ state });
   } catch (error) {
     return errorResponse(error, "report-unplayable:POST");

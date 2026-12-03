@@ -2,10 +2,10 @@ import { NextResponse } from "next/server";
 import {
   addToQueue,
   canDeleteOwnItem,
-  ensureRoom,
   loadState,
   removeFromQueue,
   reorderQueue,
+  requireRoom,
 } from "@/lib/room";
 import { errorResponse, readJson, sanitizeNickname } from "@/lib/api-helpers";
 import { isAdminRequest, requireAdmin } from "@/lib/auth";
@@ -33,7 +33,9 @@ export async function GET(_request: Request, { params }: Params) {
   const { roomId } = await params;
 
   try {
-    await ensureRoom(roomId);
+    // Room yang tidak ada -> 404, BUKAN dibuatkan. Endpoint inilah yang dulu
+    // melahirkan room dari setiap URL yang dibuka orang.
+    await requireRoom(roomId);
 
     const [state, queue] = await Promise.all([
       loadState(roomId),
@@ -78,7 +80,7 @@ export async function POST(request: Request, { params }: Params) {
     request.headers.get(CLIENT_ID_HEADER)?.trim().slice(0, 64) || null;
 
   try {
-    await ensureRoom(roomId);
+    await requireRoom(roomId);
     const item = await addToQueue(
       roomId,
       {
@@ -148,12 +150,16 @@ export async function DELETE(request: Request, { params }: Params) {
       }
     }
 
-    await removeFromQueue(roomId, itemId);
+    const removed = await removeFromQueue(roomId, itemId);
 
     logActivity(roomId, {
       actor: request.headers.get("x-actor")?.trim() || "anon",
       isAdmin: admin,
       action: "queue_remove",
+      // Judul lagu ikut dicatat. Sebelumnya tidak, sehingga riwayatnya hanya
+      // berbunyi "mengeluarkan lagu dari antrean" tanpa menyebut lagu apa —
+      // tercatat, tapi tidak bisa dipakai menelusuri apa pun.
+      detail: removed?.title ?? null,
     });
 
     return NextResponse.json({ ok: true });

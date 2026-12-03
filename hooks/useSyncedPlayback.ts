@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useWakeLock } from "./useWakeLock";
 import { useYouTubeEngine } from "./useYouTubeEngine";
 import {
   decideCorrection,
@@ -11,8 +12,10 @@ import {
 import { PlayerState } from "@/lib/youtube-iframe";
 import {
   getStoredMuted,
+  getStoredPlaybackRate,
   getStoredVolume,
   storeMuted,
+  storePlaybackRate,
   storeVolume,
 } from "@/lib/nickname";
 import type { QueueItem, RoomState } from "@/lib/types";
@@ -31,6 +34,8 @@ type Args = {
   isConductor: boolean;
   /** Sudah menekan tombol Gabung — izin autoplay sudah didapat. */
   joined: boolean;
+  /** Hanya untuk label pada laporan lagu tidak bisa diputar. */
+  nickname: string | null;
 };
 
 /**
@@ -47,6 +52,7 @@ export function useSyncedPlayback({
   serverNow,
   isConductor,
   joined,
+  nickname,
 }: Args) {
   /* --- nilai terkini dalam ref, supaya interval tidak perlu dibuat ulang --- */
   const stateRef = useRef(state);
@@ -73,6 +79,18 @@ export function useSyncedPlayback({
   /* --- volume & mute: lokal, tidak disinkronkan antar PC --- */
   const [volume, setVolumeState] = useState(70);
   const [muted, setMutedState] = useState(false);
+
+  /**
+   * Kecepatan putar pilihan pengguna, LOKAL per PC.
+   *
+   * Dibedakan dari `rateRef`, yang menyimpan kecepatan yang SEDANG dipakai
+   * player — nilainya bisa sedikit di atas atau di bawah basis ini karena
+   * koreksi drift. Mencampur keduanya akan membuat setelan pengguna hilang
+   * setiap kali koreksi berjalan.
+   */
+  const [playbackRate, setPlaybackRateState] = useState(1);
+  const baseRateRef = useRef(1);
+  baseRateRef.current = playbackRate;
 
   /* ------------------------------------------------------------------ */
   /* Lapor ke server                                                     */
@@ -111,13 +129,15 @@ export function useSyncedPlayback({
         await fetch(`/api/room/${roomId}/report-unplayable`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ itemId }),
+          // nickname ikut dikirim supaya riwayat menyebut PC mana yang
+          // menemukan lagu ini tidak bisa diputar.
+          body: JSON.stringify({ itemId, nickname }),
         });
       } catch {
         /* diabaikan */
       }
     },
-    [roomId],
+    [roomId, nickname],
   );
 
   /* ------------------------------------------------------------------ */
@@ -166,9 +186,10 @@ export function useSyncedPlayback({
     onUnplayable: handleUnplayable,
   });
 
-  /* --- muat preferensi volume yang tersimpan --- */
+  /* --- muat preferensi kecepatan & volume yang tersimpan --- */
   useEffect(() => {
     setVolumeState(getStoredVolume());
+    setPlaybackRateState(getStoredPlaybackRate());
     setMutedState(getStoredMuted());
   }, []);
 
@@ -189,6 +210,36 @@ export function useSyncedPlayback({
     engine.setVolume(volume);
     engine.setMuted(effectiveMuted);
   }, [ready, engine, volume, effectiveMuted]);
+
+  /*
+   * Kecepatan dipasang ulang setiap player siap DAN setiap ganti lagu.
+   *
+   * YouTube mengembalikan kecepatan ke 1 pada setiap video baru, jadi tanpa ini
+   * setelan 1.25x hanya berlaku untuk lagu yang sedang diputar saat tombolnya
+   * ditekan — dan hilang diam-diam pada lagu berikutnya.
+   */
+  useEffect(() => {
+    if (!ready) return;
+    engine.setPlaybackRate(playbackRate);
+    rateRef.current = playbackRate;
+  }, [ready, engine, playbackRate, currentItem?.video_id]);
+
+  /**
+   * Mengubah kecepatan putar.
+   *
+   * Langsung diterapkan ke player, BUKAN menunggu siklus koreksi berikutnya:
+   * jeda satu detik antara menekan tombol dan suaranya berubah terasa seperti
+   * tombolnya tidak berfungsi.
+   */
+  const setPlaybackRate = useCallback(
+    (next: number) => {
+      setPlaybackRateState(next);
+      storePlaybackRate(next);
+      rateRef.current = next;
+      engine.setPlaybackRate(next);
+    },
+    [engine],
+  );
 
   const setVolume = useCallback((next: number) => {
     setVolumeState(next);
@@ -304,13 +355,17 @@ export function useSyncedPlayback({
         actualMs: engine.getCurrentTimeMs(),
         nudgeSupported,
         currentRate: rateRef.current,
+        // Basis pilihan pengguna. Koreksi mengalikan di atasnya dan kembali ke
+        // sini saat sudah sinkron — bukan ke 1.0, yang akan membuat setelan
+        // pengguna melompat sendiri.
+        baseRate: baseRateRef.current,
       });
 
       if (correction.kind === "seek") {
         engine.seek(correction.toMs / 1000);
-        if (rateRef.current !== 1) {
-          engine.setPlaybackRate(1);
-          rateRef.current = 1;
+        if (rateRef.current !== baseRateRef.current) {
+          engine.setPlaybackRate(baseRateRef.current);
+          rateRef.current = baseRateRef.current;
         }
       } else if (correction.kind === "rate") {
         engine.setPlaybackRate(correction.rate);
@@ -320,6 +375,55 @@ export function useSyncedPlayback({
 
     return () => clearInterval(timer);
   }, [ready, joined, engine, nudgeSupported, serverNow, requestAdvance]);
+
+  /*
+   * Layar ditahan agar tidak tidur SELAGI memutar.
+   *
+   * Dipasang di sini, bukan di komponen, supaya keputusan "sedang memutar"
+   * hanya ada di satu tempat. `effectiveMuted` tidak ikut dipertimbangkan: PC
+   * yang membisukan tetap perlu layarnya menyala kalau ia yang jadi conductor,
+   * karena conductor-lah yang memajukan antrean untuk semua orang.
+   */
+  useWakeLock(Boolean(ready && joined && state?.is_playing));
+
+  /* ------------------------------------------------------------------ */
+  /* Menyusul posisi saat tab kembali terlihat                           */
+  /* ------------------------------------------------------------------ */
+
+  /*
+   * Begitu halaman tersembunyi, embed YouTube menjeda dirinya sendiri — itu
+   * perilaku YouTube, bukan kode ini. Akibatnya posisi player bisa tertinggal
+   * jauh di belakang posisi room: beberapa detik untuk perpindahan tab singkat,
+   * atau belasan menit untuk HP yang ditinggal.
+   *
+   * Menunggu siklus koreksi berikutnya tidak cukup. Koreksi berjalan tiap
+   * detik, dan untuk selisih besar ia memang melakukan seek — tapi detik-detik
+   * pertama setelah kembali sudah terlanjur terdengar dari posisi yang salah,
+   * dan itulah bagian yang paling terasa. Jadi di sini seek dilakukan SEKETIKA
+   * saat tab kembali terlihat, sebelum siklus berikutnya sempat jalan.
+   */
+  useEffect(() => {
+    if (!ready || !joined) return;
+
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+
+      const s = stateRef.current;
+      const item = itemRef.current;
+      if (!s || !item || !s.is_playing) return;
+
+      const target = targetPositionMs(s, serverNow(), item.duration_ms);
+      engine.seek(target / 1000);
+
+      // Embed menjeda dirinya sendiri saat tersembunyi, jadi ia perlu disuruh
+      // jalan lagi — state room mengatakan lagu ini seharusnya berjalan.
+      engine.play();
+      setPositionMs(target);
+    };
+
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [ready, joined, engine, serverNow]);
 
   /* ------------------------------------------------------------------ */
   /* Angka posisi untuk UI                                               */
@@ -358,5 +462,8 @@ export function useSyncedPlayback({
     setVolume,
     muted,
     toggleMuted,
+    /** Kecepatan PILIHAN pengguna, bukan kecepatan yang sedang dipakai player. */
+    playbackRate,
+    setPlaybackRate,
   };
 }

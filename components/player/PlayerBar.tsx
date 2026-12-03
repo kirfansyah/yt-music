@@ -12,6 +12,7 @@ import {
   VolumeIcon,
 } from "../Icons";
 import { AddToPlaylistButton } from "../AddToPlaylistButton";
+import { trackFromQueueItem } from "@/lib/track";
 import type { PlaylistWithCount } from "@/hooks/usePlaylists";
 import type { QueueItem, Track } from "@/lib/types";
 
@@ -28,6 +29,8 @@ type Props = {
   isAdmin: boolean;
   playlists: PlaylistWithCount[];
   /** Membuka lirik layar penuh. Terbuka untuk semua, bukan aksi istimewa. */
+  /** Lirik sedang terbuka — tombolnya menjadi saklar, bukan sekadar buka. */
+  lyricsOpen: boolean;
   onOpenLyrics: () => void;
   /**
    * Membuka panel Antrean/Playlist/Aktivitas di ponsel.
@@ -46,18 +49,6 @@ type Props = {
   onCreatePlaylist: (name: string) => Promise<string | null>;
 };
 
-/** QueueItem -> Track, untuk dipakai tombol simpan ke playlist. */
-function toTrack(item: QueueItem): Track {
-  return {
-    videoId: item.video_id,
-    title: item.title,
-    artist: item.artist,
-    album: item.album,
-    durationMs: item.duration_ms,
-    thumbnailUrl: item.thumbnail_url,
-  };
-}
-
 export function PlayerBar({
   currentItem,
   isPlaying,
@@ -69,6 +60,7 @@ export function PlayerBar({
   listenerCount,
   isAdmin,
   playlists,
+  lyricsOpen,
   onOpenLyrics,
   onOpenPanel,
   onTogglePlay,
@@ -150,8 +142,13 @@ export function PlayerBar({
             <button
               type="button"
               onClick={onOpenLyrics}
-              title="Lihat lirik"
-              className="flex-none rounded-full p-2 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"
+              aria-pressed={lyricsOpen}
+              title={lyricsOpen ? "Tutup lirik" : "Lihat lirik"}
+              className={`flex-none rounded-full p-2 transition ${
+                lyricsOpen
+                  ? "bg-[var(--color-surface-3)] text-[var(--color-text)]"
+                  : "text-[var(--color-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"
+              }`}
             >
               <LyricsIcon className="h-4 w-4" />
             </button>
@@ -159,7 +156,7 @@ export function PlayerBar({
 
           {isAdmin && currentItem && (
             <AddToPlaylistButton
-              track={toTrack(currentItem)}
+              track={trackFromQueueItem(currentItem)}
               playlists={playlists}
               onAdd={onAddToPlaylist}
               onCreate={onCreatePlaylist}

@@ -17,13 +17,23 @@ type Props = {
 const MANUAL_SCROLL_PAUSE_MS = 6000;
 
 /**
- * Lirik layar penuh, untuk ditonton bersama.
+ * Lirik, dirender DI DALAM area utama — bukan sebagai lapisan layar penuh.
+ *
+ * Sebelumnya `fixed inset-0`, dan itu menutupi player bar sehingga kontrol
+ * pemutaran hilang selama lirik terbuka. Sekarang ia menggantikan isi `<main>`,
+ * jadi header, panel kanan, dan player bar tetap bisa dipakai.
+ *
+ * Konsekuensi yang menentukan bentuk komponen ini: `<main>` SUDAH punya
+ * `overflow-y-auto`. Jadi panel ini sengaja TIDAK membuat area gulir sendiri —
+ * dua lapis area gulir bersarang membuat gulir di ponsel terasa tersangkut,
+ * karena sentuhan bisa menggulirkan lapisan yang salah. `scrollIntoView`
+ * menggulirkan `<main>`, dan itu memang yang diinginkan.
  *
  * Baris yang menyala ditentukan dari `positionMs`, yang berasal dari state room
  * dan sudah dikoreksi ke clock server. Akibatnya baris yang sama menyala di
  * semua PC pada saat yang sama — tanpa mekanisme sinkronisasi tambahan.
  */
-export function LyricsOverlay({ item, positionMs, onClose }: Props) {
+export function LyricsPanel({ item, positionMs, onClose }: Props) {
   const { lyrics, loading, error } = useLyrics(item.video_id, true);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -75,9 +85,18 @@ export function LyricsOverlay({ item, positionMs, onClose }: Props) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[var(--color-bg)]/97 backdrop-blur-xl">
-      {/* Kepala: lagu yang sedang diputar */}
-      <header className="flex flex-none items-center gap-4 border-b border-[var(--color-line)] px-5 py-4">
+    <div className="min-w-0">
+      {/*
+        Kepala dibuat sticky.
+
+        Tanpa itu ia tergulir hilang bersama liriknya, dan satu-satunya jalan
+        menutup lirik tinggal tombol Escape — yang tidak ada di ponsel.
+
+        `-mx-3 px-3 lg:-mx-6 lg:px-6` membatalkan padding <main> lalu
+        memasangnya kembali di dalam, supaya latar sticky-nya menutup penuh
+        selebar area dan teks lirik tidak terlihat lewat di celah tepinya.
+      */}
+      <header className="sticky top-0 z-10 -mx-3 mb-2 flex items-center gap-4 border-b border-[var(--color-line)] bg-[var(--color-bg)]/95 px-3 py-3 backdrop-blur lg:-mx-6 lg:px-6">
         {item.thumbnail_url ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
@@ -118,12 +137,18 @@ export function LyricsOverlay({ item, positionMs, onClose }: Props) {
         </button>
       </header>
 
-      {/* Isi */}
+      {/*
+        Isi.
+
+        Tidak ada `overflow-y-auto` di sini — penggulirannya milik <main>.
+        Penanganan wheel/touch tetap dipasang di sini karena event-nya
+        menggelembung dari anak-anaknya, jadi jeda gulir-otomatis tetap bekerja.
+      */}
       <div
         ref={scrollRef}
         onWheel={pauseAutoScroll}
         onTouchMove={pauseAutoScroll}
-        className="min-h-0 flex-1 overflow-y-auto px-6 py-16"
+        className="py-8"
       >
         {loading ? (
           <p className="text-center text-sm text-[var(--color-muted)]">
@@ -156,8 +181,8 @@ export function LyricsOverlay({ item, positionMs, onClose }: Props) {
                     instrumental
                       ? "text-xl text-[var(--color-muted)]/40"
                       : isActive
-                        ? "text-3xl font-semibold text-[var(--color-text)]"
-                        : "text-2xl text-[var(--color-muted)]/50"
+                        ? "text-2xl font-semibold text-[var(--color-text)] sm:text-3xl"
+                        : "text-xl text-[var(--color-muted)]/50 sm:text-2xl"
                   }`}
                 >
                   {line.text}
@@ -176,18 +201,27 @@ export function LyricsOverlay({ item, positionMs, onClose }: Props) {
               Lirik lagu ini tidak bersinkron waktu, jadi tidak ada baris yang
               disorot.
             </p>
-            <p className="text-xl leading-relaxed whitespace-pre-wrap text-[var(--color-text)]/90">
+            <p className="text-lg leading-relaxed whitespace-pre-wrap text-[var(--color-text)]/90 sm:text-xl">
               {lyrics.plainText}
             </p>
           </div>
         )}
       </div>
 
-      {/* Atribusi penyedia lirik. */}
+      {/*
+        Atribusi penyedia lirik.
+
+        Memakai <p>, BUKAN <footer>. Sejak panel ini pindah ke dalam <main>,
+        sebuah <footer> di sini membuat halaman punya DUA footer — dan
+        `document.querySelector('footer')` lalu mengembalikan yang ini, bukan
+        player bar. Itu sudah sempat membuat pengukuran tata letak salah
+        menyimpulkan player bar tidak terlihat. Player bar adalah satu-satunya
+        footer halaman ini, dan sebaiknya tetap begitu.
+      */}
       {lyrics?.source && (
-        <footer className="flex-none border-t border-[var(--color-line)] px-5 py-2 text-center text-[11px] text-[var(--color-muted)]">
+        <p className="border-t border-[var(--color-line)] px-5 py-2 text-center text-[11px] text-[var(--color-muted)]">
           {lyrics.source}
-        </footer>
+        </p>
       )}
     </div>
   );

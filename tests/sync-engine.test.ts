@@ -347,3 +347,137 @@ test("ambang masa tenggang persis di batasnya", () => {
   assert.equal(shouldAdvanceOnOverrun(s, T0 + 3_000, DURASI), false);
   assert.equal(shouldAdvanceOnOverrun(s, T0 + 3_001, DURASI), true);
 });
+
+/* ------------------------------------------------------------------ */
+/* Kecepatan pilihan pengguna vs koreksi drift                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Panel suara membiarkan tiap PC memilih kecepatan putar sendiri. Masalahnya,
+ * koreksi drift JUGA menulis kecepatan — dan dulu ia selalu menulis 1.0 sebagai
+ * "normal". Akibatnya setelan 1.25x akan melompat kembali ke 1.0 dalam hitungan
+ * detik, dan penyebabnya tidak akan terlihat di mana pun: tidak ada error, tidak
+ * ada tampilan yang berubah, hanya lagu yang mendadak melambat.
+ *
+ * Jadi yang diuji di sini: koreksi MENGALIKAN di atas basis pengguna, dan
+ * kembali ke basis itu — bukan ke 1.0.
+ */
+
+const SINKRON = { targetMs: 10_000, actualMs: 10_000 };
+const TERTINGGAL = { targetMs: 11_000, actualMs: 10_000 };
+
+test("tanpa basis, perilakunya persis seperti sebelum fitur ini ada", () => {
+  // Tidak boleh ada regresi pada sinkronisasi yang sudah berjalan.
+  assert.deepEqual(
+    decideCorrection({ ...TERTINGGAL, nudgeSupported: true, currentRate: 1 }),
+    { kind: "rate", rate: 1 + 0.05 },
+  );
+  assert.deepEqual(
+    decideCorrection({ ...SINKRON, nudgeSupported: true, currentRate: 1 }),
+    { kind: "none" },
+  );
+});
+
+test("basis pengguna tidak dikembalikan ke 1.0 saat sudah sinkron", () => {
+  // Inilah bug yang dicegah. Dulu hasilnya { kind: "rate", rate: 1 }.
+  assert.deepEqual(
+    decideCorrection({
+      ...SINKRON,
+      nudgeSupported: true,
+      currentRate: 1.25,
+      baseRate: 1.25,
+    }),
+    { kind: "none" },
+    "kecepatan yang sudah sama dengan basis tidak perlu diubah",
+  );
+});
+
+test("player yang masih di 1.0 dikembalikan ke basis pengguna", () => {
+  assert.deepEqual(
+    decideCorrection({
+      ...SINKRON,
+      nudgeSupported: true,
+      currentRate: 1,
+      baseRate: 1.25,
+    }),
+    { kind: "rate", rate: 1.25 },
+  );
+});
+
+test("koreksi drift MENGALIKAN basis, bukan menggantikannya", () => {
+  const result = decideCorrection({
+    ...TERTINGGAL,
+    nudgeSupported: true,
+    currentRate: 1.25,
+    baseRate: 1.25,
+  });
+
+  assert.equal(result.kind, "rate");
+  assert.ok(
+    result.kind === "rate" && Math.abs(result.rate - 1.25 * 1.05) < 1e-9,
+    `diharapkan ~${1.25 * 1.05}, dapat ${result.kind === "rate" ? result.rate : "-"}`,
+  );
+});
+
+test("basis lambat juga ikut dikalikan, bukan dipaksa ke 1", () => {
+  const result = decideCorrection({
+    ...TERTINGGAL,
+    nudgeSupported: true,
+    currentRate: 0.75,
+    baseRate: 0.75,
+  });
+  assert.ok(
+    result.kind === "rate" && Math.abs(result.rate - 0.75 * 1.05) < 1e-9,
+  );
+});
+
+/**
+ * Player YouTube menolak kecepatan di luar 0.25–2. Basis 2x yang dikalikan 1.05
+ * menghasilkan 2.1, dan penolakannya DIAM — kecepatan tidak berubah dan
+ * koreksinya hilang tanpa jejak.
+ */
+test("hasil kali dibatasi ke rentang yang diterima player", () => {
+  const cepat = decideCorrection({
+    ...TERTINGGAL,
+    nudgeSupported: true,
+    currentRate: 2,
+    baseRate: 2,
+  });
+  assert.ok(cepat.kind === "rate" ? cepat.rate <= 2 : true);
+
+  const lambat = decideCorrection({
+    targetMs: 10_000,
+    actualMs: 11_000,
+    nudgeSupported: true,
+    currentRate: 0.25,
+    baseRate: 0.25,
+  });
+  assert.ok(lambat.kind === "rate" ? lambat.rate >= 0.25 : true);
+});
+
+test("basis tidak masuk akal diabaikan, jatuh ke 1", () => {
+  // Nilai dari localStorage bisa apa saja — termasuk hasil suntingan manual.
+  for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const result = decideCorrection({
+      ...SINKRON,
+      nudgeSupported: true,
+      currentRate: 1,
+      baseRate: bad,
+    });
+    assert.deepEqual(result, { kind: "none" }, `basis: ${bad}`);
+  }
+});
+
+test("seek paksa tidak terpengaruh basis kecepatan", () => {
+  // Selisih besar tetap diselesaikan dengan seek, apa pun kecepatannya.
+  assert.deepEqual(
+    decideCorrection({
+      targetMs: 30_000,
+      actualMs: 10_000,
+      nudgeSupported: true,
+      currentRate: 1.25,
+      baseRate: 1.25,
+    }),
+    { kind: "seek", toMs: 30_000 },
+  );
+});

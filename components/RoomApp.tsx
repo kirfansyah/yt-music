@@ -25,8 +25,11 @@ import { AdminPinDialog } from "./AdminPinDialog";
 import { RoomSettingsDialog } from "./RoomSettingsDialog";
 import { CreateRoomDialog } from "./CreateRoomDialog";
 import { RoomSwitcher } from "./RoomSwitcher";
+import { OnlineList } from "./OnlineList";
+import { SoundPanel } from "./SoundPanel";
+import { DonateDialog } from "./DonateDialog";
 import { TvMode } from "./TvMode";
-import { LyricsOverlay } from "./LyricsOverlay";
+import { LyricsPanel } from "./LyricsPanel";
 import { MobileSheet } from "./MobileSheet";
 import { SetupNotice } from "./SetupNotice";
 import { HomeRecommendations } from "./HomeRecommendations";
@@ -37,6 +40,7 @@ import { ActivityPanel } from "./ActivityPanel";
 import { PlayerBar } from "./player/PlayerBar";
 import {
   ActivityIcon,
+  HeartIcon,
   KeyIcon,
   PlaylistIcon,
   QueueIcon,
@@ -85,6 +89,7 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [createRoomOpen, setCreateRoomOpen] = useState(false);
   const [tvOpen, setTvOpen] = useState(false);
+  const [donateOpen, setDonateOpen] = useState(false);
   const [lyricsOpen, setLyricsOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
 
@@ -154,6 +159,7 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
     serverNow,
     isConductor,
     joined,
+    nickname,
   });
 
   /* --- pencarian --- */
@@ -162,6 +168,17 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [submittedQuery, setSubmittedQuery] = useState("");
+
+  /*
+   * Mengetik di kotak pencarian menutup lirik.
+   *
+   * Lirik dan hasil pencarian kini berbagi area yang sama (<main>), dan lirik
+   * didahulukan. Tanpa efek ini, mengetik pencarian tidak akan menampilkan
+   * apa-apa — hasilnya tertutup lirik, dan tidak jelas kenapa.
+   */
+  useEffect(() => {
+    if (query.trim()) setLyricsOpen(false);
+  }, [query]);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -558,9 +575,16 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
     async (playlistId: string) => {
       setPlaylistBusy(true);
       try {
-        const res = await fetch(`/api/playlists/${playlistId}`, {
-          method: "DELETE",
-        });
+        // roomId dan nickname lewat query string, bukan body: `fetch`
+        // mengirim body pada DELETE dengan tidak konsisten antar browser.
+        // Keduanya hanya untuk pencatatan riwayat.
+        const params = new URLSearchParams({ roomId });
+        if (nickname) params.set("nickname", nickname);
+
+        const res = await fetch(
+          `/api/playlists/${playlistId}?${params.toString()}`,
+          { method: "DELETE" },
+        );
         if (!res.ok) throw new Error();
         await refreshPlaylists();
       } catch {
@@ -569,7 +593,31 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
         setPlaylistBusy(false);
       }
     },
-    [refreshPlaylists, showToast],
+    [refreshPlaylists, showToast, roomId, nickname],
+  );
+
+  /** Mengganti nama playlist. Terbuka untuk semua orang. */
+  const renamePlaylist = useCallback(
+    async (playlistId: string, name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+
+      setPlaylistBusy(true);
+      try {
+        const res = await fetch(`/api/playlists/${playlistId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: trimmed, roomId, nickname }),
+        });
+        if (!res.ok) throw new Error();
+        await refreshPlaylists();
+      } catch {
+        showToast("Gagal mengganti nama playlist");
+      } finally {
+        setPlaylistBusy(false);
+      }
+    },
+    [refreshPlaylists, showToast, roomId, nickname],
   );
 
   /**
@@ -687,13 +735,16 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
     try {
       // Hanya cookie room INI yang dihapus; wewenang di room lain tidak ikut
       // dilepas, karena masing-masing punya cookienya sendiri.
-      await fetch(`/api/room/${roomId}/admin`, { method: "DELETE" });
+      const params = nickname
+        ? `?nickname=${encodeURIComponent(nickname)}`
+        : "";
+      await fetch(`/api/room/${roomId}/admin${params}`, { method: "DELETE" });
       showToast("Keluar dari mode pengatur");
       router.refresh();
     } catch {
       showToast("Gagal keluar dari mode pengatur");
     }
-  }, [roomId, router, showToast]);
+  }, [roomId, nickname, router, showToast]);
 
   /* ------------------------------------------------------------------ */
   /* Pintasan keyboard                                                   */
@@ -715,6 +766,7 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
     !createRoomOpen &&
     !lyricsOpen &&
     !tvOpen &&
+    !donateOpen &&
     joined;
 
   useKeyboardShortcuts({
@@ -775,6 +827,27 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
     </div>
   );
 
+  /*
+   * Keterangan jujur untuk HP, hanya di layar sempit.
+   *
+   * Pemutaran latar sungguhan TIDAK BISA dibuat: embed YouTube menjeda dirinya
+   * sendiri begitu halaman tersembunyi, dan itu dipasang YouTube dengan sengaja
+   * supaya hanya pelanggan Premium yang bisa. Menyatakannya sejak awal jauh
+   * lebih baik daripada dikira aplikasinya rusak — dan sekalian menyebutkan apa
+   * yang MEMANG terjadi: posisinya menyusul sendiri saat dibuka lagi.
+   *
+   * `md:hidden` karena ini hanya berlaku di HP; di PC kantor tidak ada yang
+   * me-minimize browser lalu berharap musiknya lanjut.
+   */
+  const mobileBackgroundNote = (
+    <p className="mb-3 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-2 text-[11px] leading-relaxed text-[var(--color-muted)] md:hidden">
+      Di HP, lagu <strong>berhenti</strong> saat browser ditinggalkan — YouTube
+      memang membatasi pemutaran latar ke pelanggan Premium. Layar ditahan agar
+      tidak tidur selama lagu berjalan, dan posisinya <strong>menyusul
+      sendiri</strong> begitu halaman dibuka lagi.
+    </p>
+  );
+
   const panelContent =
     tab === "queue" ? (
       loading ? (
@@ -782,6 +855,8 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
       ) : error ? (
         <p className="px-2 text-sm text-[var(--color-accent)]">{error}</p>
       ) : (
+        <>
+        {mobileBackgroundNote}
         <Queue
           currentItem={currentItem}
           upNext={upNext}
@@ -790,7 +865,11 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
           canRemove={canRemoveItem}
           onRemove={removeItem}
           onReorder={reorderQueue}
+          playlists={playlists}
+          onAddToPlaylist={addTrackToPlaylist}
+          onCreatePlaylist={createPlaylist}
         />
+        </>
       )
     ) : tab === "activity" ? (
       <ActivityPanel
@@ -810,6 +889,7 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
         onDelete={deletePlaylist}
         onLoadItems={loadItems}
         onRemoveItem={removeTrackFromPlaylist}
+        onRename={renamePlaylist}
         onEnqueueTrack={enqueuePlaylistTrack}
         onPlayNow={playPlaylistNow}
         onPlayTrackNow={playPlaylistTrackNow}
@@ -865,6 +945,8 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
         />
       )}
 
+      {donateOpen && <DonateDialog onClose={() => setDonateOpen(false)} />}
+
       {tvOpen && (
         <TvMode
           roomName={roomName}
@@ -873,16 +955,6 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
           positionMs={playback.positionMs}
           listeners={participants.length}
           onClose={() => setTvOpen(false)}
-        />
-      )}
-
-      {/* Lirik memakai positionMs yang sama dengan pemutaran, sehingga baris
-          yang menyala sama di semua PC. */}
-      {lyricsOpen && currentItem && (
-        <LyricsOverlay
-          item={currentItem}
-          positionMs={playback.positionMs}
-          onClose={() => setLyricsOpen(false)}
         />
       )}
 
@@ -947,12 +1019,36 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
           />
         </div>
 
+        {/* Pengaturan suara, lokal per PC. */}
+        <div className="ml-auto flex-none sm:ml-0">
+          <SoundPanel
+            volume={playback.volume}
+            muted={playback.muted}
+            playbackRate={playback.playbackRate}
+            onVolumeChange={playback.setVolume}
+            onToggleMuted={playback.toggleMuted}
+            onPlaybackRateChange={playback.setPlaybackRate}
+            className="flex-none rounded-full p-2 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"
+          />
+        </div>
+
+        {/* Dukungan ke pembuat aplikasi. Tidak memberi fitur tambahan apa pun,
+            jadi sengaja dibuat kecil dan tidak mengganggu. */}
+        <button
+          type="button"
+          onClick={() => setDonateOpen(true)}
+          title="Dukung aplikasi ini"
+          className="flex-none rounded-full p-2 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-accent)]"
+        >
+          <HeartIcon className="h-[18px] w-[18px]" />
+        </button>
+
         {/* Mode TV: tampilan layar penuh untuk monitor bersama. */}
         <button
           type="button"
           onClick={() => setTvOpen(true)}
           title="Mode TV — tampilan layar penuh"
-          className="ml-auto flex-none rounded-full p-2 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] sm:ml-0"
+          className="hidden flex-none rounded-full p-2 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] sm:block"
         >
           <TvIcon className="h-[18px] w-[18px]" />
         </button>
@@ -990,23 +1086,39 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
           </span>
         </button>
 
+        {/*
+          Jumlah online, diklik untuk melihat daftarnya.
+
+          Dipisah dari avatar: keduanya dulu satu tombol, dan menambahkan daftar
+          online ke sana akan membuat satu tombol punya dua arti sekaligus.
+          Sekarang jelas — angka untuk melihat siapa, avatar untuk ganti nama.
+        */}
+        <OnlineList
+          participants={participants}
+          clientId={clientId}
+          // Tetap tampil di ponsel, hanya lebih ringkas: di HP justru orang
+          // paling sering bertanya-tanya siapa saja yang sedang mendengarkan.
+          className="flex flex-none items-center gap-1.5 rounded-full px-2 py-1.5 text-xs font-medium text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] sm:px-2.5"
+        >
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden />
+          {participants.length}
+          <span className="hidden sm:inline">online</span>
+        </OnlineList>
+
         {/* Avatar bulat berisi huruf pertama nickname, seperti di referensi.
             Diklik untuk ganti nama — dialognya tidak lagi muncul sendiri setiap
             pemuatan halaman, jadi perlu jalan masuk di sini. */}
         <button
           type="button"
           onClick={() => setDialogOpen(true)}
-          title={`${nickname ?? "Belum ada nama"} — ${participants.length} online. Klik untuk ganti nama.`}
+          title={`${nickname ?? "Belum ada nama"} — klik untuk ganti nama`}
           className="flex flex-none items-center gap-2 rounded-full p-0.5 transition hover:bg-[var(--color-surface-2)]"
         >
           <span className="grid h-8 w-8 flex-none place-items-center rounded-full bg-[var(--color-surface-3)] text-xs font-bold uppercase">
             {nickname?.trim().charAt(0) || "?"}
           </span>
-          <span className="hidden pr-1.5 text-left text-[11px] leading-tight text-[var(--color-muted)] lg:block">
-            <span className="block max-w-[8rem] truncate font-medium text-[var(--color-text)]">
-              {nickname}
-            </span>
-            {participants.length} online
+          <span className="hidden max-w-[8rem] truncate pr-1.5 text-left text-xs font-medium lg:block">
+            {nickname}
           </span>
         </button>
       </header>
@@ -1044,7 +1156,24 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
             </p>
           )}
 
-          {!query.trim() ? (
+          {/*
+            Lirik dirender DI DALAM main, menggantikan pencarian/rekomendasi.
+
+            Didahulukan sebelum keduanya: selama lirik terbuka, itulah yang
+            ingin dilihat. Mengetik di kotak pencarian otomatis menutupnya
+            (lihat efek di bawah), jadi tidak ada keadaan di mana hasil
+            pencarian tertutup lirik tanpa jalan keluar.
+
+            Memakai positionMs yang sama dengan pemutaran, sehingga baris yang
+            menyala sama di semua PC.
+          */}
+          {lyricsOpen && currentItem ? (
+            <LyricsPanel
+              item={currentItem}
+              positionMs={playback.positionMs}
+              onClose={() => setLyricsOpen(false)}
+            />
+          ) : !query.trim() ? (
             <HomeRecommendations
               top={topTracks}
               topError={topError}
@@ -1141,7 +1270,8 @@ function RoomInner({ roomId, roomName, isAdmin, adminEnabled }: RoomProps) {
         listenerCount={participants.length}
         isAdmin={isAdmin}
         playlists={playlists}
-        onOpenLyrics={() => setLyricsOpen(true)}
+        lyricsOpen={lyricsOpen}
+        onOpenLyrics={() => setLyricsOpen((open) => !open)}
         onOpenPanel={() => setSheetOpen(true)}
         onTogglePlay={() =>
           void control({ action: isPlaying ? "pause" : "play" })

@@ -118,6 +118,18 @@ Bagikan URL hasil deploy ke 30 PC. Selesai.
   nama room di header, atau buka `/room` untuk daftar semuanya. Id room harus
   huruf kecil, angka, dan tanda hubung (3–32 karakter) — divalidasi ketat karena
   nama cookie sesi pengatur diturunkan darinya.
+
+  Room **tidak lagi terbentuk dari alamat**. Dulu membuka `/room/apa-saja`
+  langsung melahirkan room baru, jadi salah ketik satu huruf menghasilkan room
+  kosong dan daftar room perlahan terisi sampah. Sekarang alamat yang belum ada
+  menampilkan halaman "room ini belum ada" beserta tombol untuk membuatnya
+  lewat form — dengan PIN dan pengaturnya sekalian.
+- **Siapa online**: klik jumlah online di header. Menampilkan daftar nama,
+  penanda **(kamu)**, dan siapa yang sedang menjadi *conductor* — browser yang
+  memajukan antrean untuk semua orang. Nama diisi sendiri masing-masing dan
+  **tidak diverifikasi**.
+- **Suara**: ikon speaker di header. Volume, bisukan, preset cepat
+  (Senyap/Kerja/Kencang), dan kecepatan putar — semuanya **lokal per PC**.
 - **Masuk**: isi nama sekali. Kunjungan berikutnya **tidak ditanya lagi** —
   nama tersimpan di browser. Klik nama di kanan atas untuk menggantinya.
 - **Menambah lagu**: cari, lalu tekan **Antre**. Semua PC langsung melihatnya.
@@ -126,10 +138,10 @@ Bagikan URL hasil deploy ke 30 PC. Selesai.
 - **Kontrol** (play/pause/skip/geser posisi): berlaku untuk **seluruh room**.
 - **Volume & mute**: **lokal di tiap PC**, disimpan di browser masing-masing.
   Mengubahnya tidak mengganggu orang lain.
-- **Playlist**: tekan ikon playlist di baris hasil pencarian (atau di player bar
-  untuk menyimpan lagu yang sedang diputar), lalu pilih playlist tujuannya.
-  Klik sebuah playlist untuk membuka isinya — di sana lagu bisa dikeluarkan atau
-  diantre satu per satu. **Antre semua** memuat seisi playlist.
+- **Playlist**: tekan ikon playlist di baris hasil pencarian, di player bar,
+  atau **di baris antrean** — lagu yang sedang mengantre pun bisa disimpan ke
+  playlist. Klik sebuah playlist untuk membuka isinya; **klik namanya untuk
+  mengganti nama**. **Antre semua** memuat seisi playlist.
 - **Putar sekarang** (pengatur): tombol ▶ di samping playlist memutar seisi
   playlist saat itu juga, dan tombol ▶ per lagu memutar satu lagu saja. Lagu
   yang sudah diantre orang lain **tidak dihapus**, hanya bergeser ke belakang —
@@ -139,8 +151,9 @@ Bagikan URL hasil deploy ke 30 PC. Selesai.
   **Mirip dengan "<lagu>"** (radio YT Music dari lagu yang sedang diputar).
   Aksi di kartu hanya **antre**, terbuka untuk semua. Room yang belum punya
   riwayat menampilkan chip genre sebagai titik awal.
-- **Lirik**: tekan ikon lirik di player bar. Terbuka layar penuh, dan baris yang
-  sedang dinyanyikan disorot. Karena posisi pemutaran sudah disinkronkan ke
+- **Lirik**: tekan ikon lirik di player bar. Tampil **di area utama**, bukan
+  layar penuh — jadi player bar dan antrean tetap bisa dipakai sambil membaca
+  lirik. Baris yang sedang dinyanyikan disorot. Karena posisi pemutaran sudah disinkronkan ke
   clock server, **baris yang sama menyala di semua PC pada saat yang sama** —
   jadi bisa ditonton bareng di satu monitor. Gulir sendiri untuk membaca ke
   depan; gulir otomatis berhenti sebentar lalu menyusul kembali.
@@ -180,6 +193,39 @@ sinkron, dan muncul bilah merah *"Audio dibisukan browser — klik untuk
 mendengarkan"*. Sekali klik, audio langsung terdengar pada detik yang tepat.
 
 Bilah itu tidak muncul di PC yang pemakainya memang sengaja membisukan.
+
+### Dua hal yang TIDAK bisa dibuat, dan sebabnya sama
+
+Audionya diputar di dalam **iframe YouTube yang beda origin**, jadi halaman ini
+tidak pernah memegang suaranya. Dua permintaan yang wajar jadi buntu karenanya:
+
+**Pemutaran latar di HP.** Embed YouTube **menjeda dirinya sendiri** begitu
+halaman tersembunyi — ia memantau Page Visibility API dan berhenti atas
+kemauannya sendiri. Itu dipasang YouTube dengan sengaja supaya pemutaran latar
+di HP hanya untuk pelanggan Premium. Memanggil `playVideo()` lagi tidak andal:
+panggilannya bisa mendarat selagi embed masih menyelesaikan jeda-nya lalu
+tertimpa, dan karena halaman jadi senyap, Chrome memperlambat timer-nya.
+
+Yang dikerjakan sebagai gantinya, dan ini menyelesaikan penyebab tersering di
+kantor — HP ditaruh di meja lalu layarnya mati:
+
+- **Wake Lock** menahan layar agar tidak tidur **selagi lagu berjalan**. Diminta
+  ulang pada setiap `visibilitychange`, karena browser melepasnya sendiri saat
+  halaman tersembunyi dan tidak mengembalikannya.
+- **Susul seketika saat kembali**: begitu tab terlihat lagi, posisi langsung
+  di-seek ke detik room — tidak menunggu siklus koreksi berikutnya, yang akan
+  membuat beberapa detik pertama terdengar dari posisi yang salah.
+
+**Equalizer.** Butuh Web Audio API memegang audionya, dan
+`createMediaElementSource` pada media lintas-origin menghasilkan **senyap**
+karena CORS. IFrame API hanya menyediakan `setVolume` dan `setPlaybackRate` —
+tidak ada satu pun kontrol nada. Jadi panel **Suara** hanya memuat yang
+benar-benar bekerja: volume, bisukan, preset, dan kecepatan putar. Slider
+bass/treble yang tidak mengubah apa pun sengaja TIDAK dipasang.
+
+> Kecepatan pilihan pengguna menjadi **basis**, dan koreksi drift mengalikan di
+> atasnya — bukan menimpanya. Tanpa itu, setelan 1.25× akan melompat sendiri ke
+> 1.0 dalam hitungan detik, karena koreksilah yang terakhir menulis kecepatan.
 
 ---
 
@@ -403,7 +449,7 @@ langkah**, bukan tiga puluh.
 ## Pengujian
 
 ```bash
-npm test         # 122 unit test: sinkronisasi, antrean, wewenang, lirik, PIN
+npm test         # 137 unit test: sinkronisasi, antrean, wewenang, lirik, PIN
 npm run build    # produksi + typecheck
 npm run db:check # validasi migration terhadap Postgres sungguhan (butuh Docker)
 npm run check:browser  # perilaku di browser sungguhan (butuh Chrome + dev server)

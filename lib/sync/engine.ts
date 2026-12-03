@@ -83,13 +83,29 @@ export type Correction =
  * pilihan untuk UI). Bila tidak didukung, selisih menengah DIBIARKAN alih-alih
  * dipaksa seek — di kantor dengan 30 PC terpisah, selisih di bawah 1,5 detik
  * tidak terdengar, sementara seek yang terlalu sering justru mengganggu.
+ *
+ * `baseRate` adalah kecepatan yang DIPILIH PENGGUNA di panel suara (lokal per
+ * PC). Koreksi drift MENGALIKAN di atasnya, bukan menimpanya:
+ *
+ *   basis 1.25x + perlu dipercepat -> 1.25 * 1.05
+ *   basis 1.25x + sudah sinkron    -> kembali ke 1.25, BUKAN ke 1.0
+ *
+ * Tanpa ini, orang yang menyetel 1.25x akan melihat setelannya "melompat
+ * sendiri" ke 1.0 dalam hitungan detik — karena koreksilah yang terakhir
+ * menulis kecepatan, dan dulu ia selalu menulis 1.0 sebagai "normal".
  */
 export function decideCorrection(opts: {
   targetMs: number;
   actualMs: number;
   nudgeSupported: boolean;
   currentRate: number;
+  /** Kecepatan pilihan pengguna. Default 1 supaya pemanggil lama tetap benar. */
+  baseRate?: number;
 }): Correction {
+  const base =
+    typeof opts.baseRate === "number" && Number.isFinite(opts.baseRate) && opts.baseRate > 0
+      ? opts.baseRate
+      : 1;
   const drift = opts.targetMs - opts.actualMs;
   const magnitude = Math.abs(drift);
 
@@ -101,16 +117,21 @@ export function decideCorrection(opts: {
     if (!opts.nudgeSupported) return { kind: "none" };
 
     // drift positif berarti klien ini TERTINGGAL, jadi perlu dipercepat.
-    const rate =
-      drift > 0 ? 1 + NUDGE_RATE_DELTA : 1 - NUDGE_RATE_DELTA;
+    const factor = drift > 0 ? 1 + NUDGE_RATE_DELTA : 1 - NUDGE_RATE_DELTA;
+
+    // Dibatasi ke rentang yang diterima player YouTube; basis 2x dikali 1.05
+    // akan menghasilkan 2.1 yang ditolak begitu saja.
+    const rate = Math.min(2, Math.max(0.25, base * factor));
 
     return opts.currentRate === rate
       ? { kind: "none" }
       : { kind: "rate", rate };
   }
 
-  // Sudah sinkron: pastikan kecepatan kembali normal.
-  return opts.currentRate === 1 ? { kind: "none" } : { kind: "rate", rate: 1 };
+  // Sudah sinkron: kembalikan ke kecepatan PILIHAN PENGGUNA, bukan ke 1.0.
+  return opts.currentRate === base
+    ? { kind: "none" }
+    : { kind: "rate", rate: base };
 }
 
 /* ------------------------------------------------------------------ */

@@ -21,12 +21,56 @@ export async function createPlaylist(
   return { id: data.id as string };
 }
 
-export async function deletePlaylist(playlistId: string): Promise<void> {
-  const { error } = await getSupabaseAdmin()
+/**
+ * Mengganti nama playlist. Mengembalikan nama LAMA dan BARU.
+ *
+ * Nama lama dikembalikan supaya riwayat aksi bisa berbunyi "Lama → Baru",
+ * bukan sekadar "mengganti nama playlist" — tanpa nama lamanya, baris riwayat
+ * tidak bisa dipakai menelusuri apa pun.
+ */
+export async function renamePlaylist(
+  playlistId: string,
+  name: string,
+): Promise<{ from: string; to: string } | null> {
+  const admin = getSupabaseAdmin();
+
+  const { data: before, error: readError } = await admin
     .from("playlists")
-    .delete()
+    .select("name")
+    .eq("id", playlistId)
+    .maybeSingle();
+  if (readError) throw readError;
+  if (!before) return null;
+
+  const { error } = await admin
+    .from("playlists")
+    .update({ name })
     .eq("id", playlistId);
   if (error) throw error;
+
+  return { from: before.name as string, to: name };
+}
+
+/**
+ * Menghapus playlist, dan mengembalikan namanya.
+ *
+ * Memakai `.delete().select()`, bukan membaca dulu lalu menghapus: satu
+ * perjalanan ke database, dan tidak ada celah di mana barisnya sudah dihapus
+ * orang lain di antara pembacaan dan penghapusan. Namanya dibutuhkan riwayat
+ * aksi — "menghapus playlist" tanpa menyebut playlist mana tidak ada gunanya,
+ * apalagi sejak siapa pun boleh menghapus.
+ */
+export async function deletePlaylist(
+  playlistId: string,
+): Promise<{ name: string } | null> {
+  const { data, error } = await getSupabaseAdmin()
+    .from("playlists")
+    .delete()
+    .eq("id", playlistId)
+    .select("name")
+    .maybeSingle();
+  if (error) throw error;
+  return data ? { name: data.name as string } : null;
 }
 
 export async function addTrackToPlaylist(
@@ -58,12 +102,24 @@ export async function addTrackToPlaylist(
   if (error) throw error;
 }
 
-export async function removeTrackFromPlaylist(itemId: string): Promise<void> {
-  const { error } = await getSupabaseAdmin()
+/**
+ * Mengeluarkan satu lagu dari playlist, dan mengembalikan judulnya.
+ *
+ * Judulnya dibutuhkan riwayat aksi. `.delete().select()` dipakai supaya
+ * penghapusan dan pembacaan judul terjadi dalam satu perjalanan — membaca dulu
+ * lalu menghapus menyisakan celah di mana barisnya bisa sudah hilang.
+ */
+export async function removeTrackFromPlaylist(
+  itemId: string,
+): Promise<{ title: string } | null> {
+  const { data, error } = await getSupabaseAdmin()
     .from("playlist_items")
     .delete()
-    .eq("id", itemId);
+    .eq("id", itemId)
+    .select("title")
+    .maybeSingle();
   if (error) throw error;
+  return data ? { title: data.title as string } : null;
 }
 
 /**

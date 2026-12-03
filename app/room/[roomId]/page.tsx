@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { RoomApp } from "@/components/RoomApp";
+import { RoomNotFound } from "@/components/RoomNotFound";
 import { adminEnabled, isAdminRequest } from "@/lib/auth";
 import { isValidRoomId } from "@/lib/room-id";
 import { loadRoom } from "@/lib/room";
@@ -38,15 +39,24 @@ export default async function RoomPage({ params }: Props) {
    *
    * Sebelumnya namanya dibentuk dengan mengkapitalkan id (`Room Kantor`), jadi
    * nama yang diatur pengatur lewat menu pengaturan tidak pernah terlihat.
-   *
-   * Room dibuat otomatis saat pemuatan pertama oleh GET /api/room/[roomId]/queue,
-   * jadi barisnya bisa belum ada di sini — itu keadaan normal, bukan kesalahan.
    */
   const [room, isAdmin, restrictionsOn] = await Promise.all([
     loadRoom(roomId).catch(() => null),
     isAdminRequest(roomId),
     adminEnabled(roomId),
   ]);
+
+  /*
+   * Room yang belum ada TIDAK lagi dibuatkan.
+   *
+   * Dulu GET /api/room/[roomId]/queue memanggil `ensureRoom`, sehingga membuka
+   * alamat room apa pun cukup untuk melahirkannya — salah ketik satu huruf
+   * menghasilkan room kosong, dan daftar room perlahan terisi sampah.
+   *
+   * Bukan `notFound()`: halaman khusus ini menyebut sebabnya dan menawarkan
+   * membuat room tersebut lewat form, lengkap dengan PIN dan pengaturnya.
+   */
+  if (!room) return <RoomNotFound roomId={roomId} />;
 
   /*
    * Status wewenang dibaca DI SERVER, dari cookie HttpOnly.
@@ -62,7 +72,7 @@ export default async function RoomPage({ params }: Props) {
   return (
     <RoomApp
       roomId={roomId}
-      roomName={room?.name ?? roomId}
+      roomName={room.name}
       isAdmin={isAdmin}
       adminEnabled={restrictionsOn}
     />
