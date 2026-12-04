@@ -120,25 +120,33 @@ export function storePlaybackRate(rate: number): void {
 }
 
 /* ------------------------------------------------------------------ */
-/* Mode tampilan area utama: video atau lirik                          */
+/* Mode tampilan area utama: beranda, video, atau lirik                */
 /* ------------------------------------------------------------------ */
 
 const STAGE_KEY = "musik-kantor:stage";
 
-export type StageMode = "video" | "lyrics";
+export type StageMode = "home" | "video" | "lyrics";
+
+const STAGE_VALUES: readonly StageMode[] = ["home", "video", "lyrics"];
 
 /**
- * Pilihan Video/Lirik — LOKAL per PC, sama seperti volume.
+ * Pilihan Beranda/Video/Lirik — LOKAL per PC, sama seperti volume.
  *
  * Satu orang menonton video tidak memaksa 29 PC lain ikut menontonnya.
+ *
+ * Nilai yang tidak dikenal jatuh ke "video", sama seperti sebelumnya. Itu yang
+ * membuat nilai lama di localStorage tetap sah saat "home" ditambahkan, dan
+ * yang menjaga agar nilai rusak tidak pernah menghasilkan panggung kosong.
  */
 export function getStoredStage(): StageMode {
   if (typeof window === "undefined") return "video";
-  return window.localStorage.getItem(STAGE_KEY) === "lyrics"
-    ? "lyrics"
+  const stored = window.localStorage.getItem(STAGE_KEY);
+  return STAGE_VALUES.includes(stored as StageMode)
+    ? (stored as StageMode)
     : "video";
 }
 
 export function storeStage(mode: StageMode): void {
   window.localStorage.setItem(STAGE_KEY, mode);
 }
+

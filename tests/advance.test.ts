@@ -5,6 +5,7 @@ import {
   MAX_FALLBACK_MS,
   advanceDelayMs,
   participantRank,
+  rencanaAdvance,
 } from "../lib/sync/advance";
 
 /**
@@ -126,5 +127,66 @@ test("giliran dari hash tetap di dalam batas yang wajar", () => {
     const rank = participantRank([], id);
     assert.ok(rank >= 1 && rank <= 8, `${id} -> ${rank}`);
     assert.ok(advanceDelayMs(rank) <= MAX_FALLBACK_MS);
+  }
+});
+
+/**
+ * Ke mana antrean maju saat lagu habis, menurut mode ulangi.
+ *
+ * Diuji sebagai fungsi murni karena dua dari tiga cabangnya hanya terjadi di
+ * UJUNG antrean — keadaan yang mahal dihasilkan lewat database sungguhan, dan
+ * karena itu paling mudah dibiarkan tidak teruji. Kesalahan di sini juga tidak
+ * memunculkan error: antrean hanya berhenti padahal seharusnya berputar, atau
+ * berputar tanpa henti padahal seharusnya berhenti.
+ */
+test("mode off: maju seperti biasa, dan berhenti saat antrean habis", () => {
+  assert.deepEqual(rencanaAdvance("off", "lagu-1", "lagu-2"), {
+    kind: "maju",
+    nextId: "lagu-2",
+  });
+  assert.deepEqual(rencanaAdvance("off", "lagu-3", null), { kind: "berhenti" });
+});
+
+test("mode one: lagu yang sama diulang, antrean tidak disentuh", () => {
+  // Ada lagu berikutnya pun TIDAK dipakai — itu inti mode ini.
+  assert.deepEqual(rencanaAdvance("one", "lagu-1", "lagu-2"), {
+    kind: "ulangi-lagu",
+  });
+  assert.deepEqual(rencanaAdvance("one", "lagu-3", null), {
+    kind: "ulangi-lagu",
+  });
+});
+
+test("mode one tanpa lagu aktif tidak mengunci room", () => {
+  // Tanpa syarat outgoingId, room kosong akan terkunci mengulang ketiadaan:
+  // /advance dibalas "ulangi" terus tanpa pernah ada yang diputar.
+  assert.deepEqual(rencanaAdvance("one", null, null), { kind: "berhenti" });
+  assert.deepEqual(rencanaAdvance("one", null, "lagu-2"), {
+    kind: "maju",
+    nextId: "lagu-2",
+  });
+});
+
+test("mode all: putaran baru hanya di ujung antrean", () => {
+  // Di tengah antrean ia harus berperilaku persis seperti mode off.
+  assert.deepEqual(rencanaAdvance("all", "lagu-1", "lagu-2"), {
+    kind: "maju",
+    nextId: "lagu-2",
+  });
+  assert.deepEqual(rencanaAdvance("all", "lagu-3", null), {
+    kind: "putaran-baru",
+  });
+});
+
+test("nilai repeat_mode yang tidak dikenal diperlakukan sebagai off", () => {
+  // Database yang belum dimigrasi mengirim undefined, dan nilai rusak bisa
+  // masuk lewat jalur lain. Keduanya harus berhenti, BUKAN berputar tanpa
+  // henti — mode gagal yang paling mahal di sini.
+  for (const liar of [undefined, null, "", "ngawur", "ALL", "One"]) {
+    assert.deepEqual(
+      rencanaAdvance(liar, "lagu-3", null),
+      { kind: "berhenti" },
+      `nilai ${JSON.stringify(liar)} seharusnya berhenti`,
+    );
   }
 });

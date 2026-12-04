@@ -110,6 +110,30 @@ create table if not exists room_state (
   version         integer not null default 0
 );
 
+-- Mode ulangi, ditambahkan belakangan.
+--
+-- SE-ROOM, bukan per PC: mode ini menentukan KE MANA antrean maju saat lagu
+-- habis, dan yang memajukannya cuma satu klien (conductor). Kalau disimpan
+-- lokal, tiap PC akan punya pendapat berbeda tentang lagu berikutnya.
+--
+-- Pakai `add column if not exists` supaya migration ini tetap bisa dijalankan
+-- ulang di database yang sudah berisi.
+alter table room_state
+  add column if not exists repeat_mode text not null default 'off';
+
+-- Batasannya disengaja. Tanpa ini, nilai salah ketik tidak menimbulkan error
+-- di mana pun: advanceRoom hanya akan jatuh ke cabang "lainnya" dan mode
+-- ulanginya diam-diam tidak bekerja.
+do $$
+begin
+  alter table room_state
+    add constraint room_state_repeat_mode_check
+    check (repeat_mode in ('off', 'all', 'one'));
+exception
+  when duplicate_object then null;
+end
+$$;
+
 -- ---------------------------------------------------------------------
 -- Playlist tersimpan
 -- ---------------------------------------------------------------------

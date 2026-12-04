@@ -266,6 +266,8 @@ export function useSyncedPlayback({
     nudgeSupported,
     autoplayBlocked,
     enableAudio,
+    remount,
+    generation,
   } = useYouTubeEngine({
     onEnded: handleEnded,
     onUnplayable: handleUnplayable,
@@ -358,8 +360,20 @@ export function useSyncedPlayback({
   /* Memuat lagu saat lagu aktif berubah                                 */
   /* ------------------------------------------------------------------ */
 
+  /*
+   * Player yang baru dibangun belum memuat apa pun, sementara ref di bawah
+   * masih menyimpan lagu milik player LAMA. Tanpa pengosongan ini, pindah ke
+   * jendela mengapung menghasilkan player yang diam tanpa error.
+   */
+  const lastGenRef = useRef(generation);
+
   useEffect(() => {
     if (!ready || !joined) return;
+
+    if (lastGenRef.current !== generation) {
+      lastGenRef.current = generation;
+      loadedItemIdRef.current = null;
+    }
 
     if (!currentItem || !state) {
       loadedItemIdRef.current = null;
@@ -367,23 +381,42 @@ export function useSyncedPlayback({
       return;
     }
 
+    const target = targetPositionMs(
+      state,
+      serverNow(),
+      currentItem.duration_ms,
+    );
+
+    /*
+     * Mode "ulangi satu lagu": lagu yang SAMA harus dimuat lagi.
+     *
+     * Server mengembalikan state dengan current_item_id yang tidak berubah dan
+     * position_ms kembali ke nol. Tanpa syarat ini, perbandingan id di bawah
+     * akan menghentikan effect dan playernya diam di akhir lagu — mode
+     * ulanginya terlihat tidak bekerja sama sekali.
+     *
+     * Dinyatakan di sini, bukan diserahkan ke loop koreksi drift. Loop itu
+     * memang akan menyeret posisinya kembali, tapi secara kebetulan: kalau
+     * ambang koreksinya diubah sewaktu-waktu, mode ulangi ikut mati tanpa ada
+     * yang menyadarinya.
+     */
+    const mengulang =
+      loadedItemIdRef.current === currentItem.id &&
+      engine.getState() === PlayerState.ENDED &&
+      target < 1500;
+
     // Dibandingkan berdasarkan id BARIS, bukan video_id: lagu yang sama bisa
     // ada dua kali di antrean sebagai dua item berbeda, dan memutar ulang
     // lagu yang sama harus tetap memulai dari awal.
-    if (loadedItemIdRef.current === currentItem.id) return;
+    if (loadedItemIdRef.current === currentItem.id && !mengulang) return;
 
     loadedItemIdRef.current = currentItem.id;
     inAdRef.current = false;
     setInAd(false);
     rateRef.current = 1;
 
-    const target = targetPositionMs(
-      state,
-      serverNow(),
-      currentItem.duration_ms,
-    );
     engine.load(currentItem.video_id, target / 1000, state.is_playing);
-  }, [ready, joined, currentItem, state, engine, serverNow]);
+  }, [ready, joined, currentItem, state, engine, serverNow, generation]);
 
   /* ------------------------------------------------------------------ */
   /* Mengikuti perubahan play/pause                                      */
@@ -561,6 +594,7 @@ export function useSyncedPlayback({
 
   return {
     hostRef,
+    remount,
     ready,
     error,
     nudgeSupported,

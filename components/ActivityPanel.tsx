@@ -15,6 +15,7 @@ const LABELS: Record<string, string> = {
   skip: "melewati lagu",
   prev: "kembali ke lagu sebelumnya",
   seek: "menggeser posisi lagu",
+  repeat: "mengubah mode ulangi",
   queue_add: "menambahkan",
   queue_remove: "mengeluarkan lagu dari antrean",
   queue_reorder: "menata urutan antrean",

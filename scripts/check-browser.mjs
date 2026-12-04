@@ -177,7 +177,7 @@ try {
   // Beri waktu IFrame API dimuat dan player dipasang.
   await sleep(9000);
 
-  console.log("\n==> [1/5] Host player tidak boleh menggantikan node React");
+  console.log("\n==> [1/6] Host player tidak boleh menggantikan node React");
   const dom = await run(`(() => {
     const wrapper = document.querySelector('div.yt-engine-host');
     const frame = [...document.querySelectorAll('iframe')]
@@ -204,7 +204,7 @@ try {
       : "",
   );
 
-  console.log("\n==> [2/5] Dialog pengatur harus bisa dibuka");
+  console.log("\n==> [2/6] Dialog pengatur harus bisa dibuka");
   consoleErrors.length = 0;
   const adminClicked = await run(
     `(() => {
@@ -229,7 +229,7 @@ try {
     await sleep(600);
   }
 
-  console.log("\n==> [3/5] Lirik harus bisa dibuka");
+  console.log("\n==> [3/6] Lirik harus bisa dibuka");
   const lyricsClicked = await run(
     `(() => {
       const b = document.querySelector('[title="Lihat lirik"]');
@@ -297,7 +297,7 @@ try {
     );
   }
 
-  console.log("\n==> [4/5] Pintasan keyboard tidak boleh menyala saat mengetik");
+  console.log("\n==> [4/6] Pintasan keyboard tidak boleh menyala saat mengetik");
 
   /*
    * Menekan spasi SUNGGUHAN lewat protokol, bukan event buatan JavaScript.
@@ -349,7 +349,57 @@ try {
     await run(`document.querySelector('header input').blur()`);
   }
 
-  console.log("\n==> [5/5] Tidak ada NotFoundError / insertBefore di konsol");
+  console.log("\n==> [5/6] HTML tidak boleh punya <form> bersarang");
+
+  /*
+   * <form> di dalam <form> itu HTML tidak sah.
+   *
+   * Browser merapikan pohonnya sendiri, hasilnya berbeda dari yang dirender
+   * server, dan React melaporkannya sebagai error hidrasi — jauh dari tempat
+   * penyebabnya. Itu baru saja terjadi: picker stiker punya form pencarian GIF
+   * sendiri dan dirender di dalam form pengirim pesan chat.
+   *
+   * Panel chat dibuka dan picker-nya dinyalakan lebih dulu, karena form yang
+   * bermasalah hanya ada saat picker terbuka — memeriksa halaman apa adanya
+   * tidak akan menemukan apa pun.
+   */
+  await run(`(() => {
+    const tab = [...document.querySelectorAll('button')]
+      .find((b) => (b.getAttribute('title') || '') === 'Chat');
+    if (tab) tab.click();
+  })()`);
+  await sleep(1200);
+
+  await run(`(() => {
+    const b = document.querySelector('[title="Emoji, stiker, GIF"]');
+    if (b) b.click();
+  })()`);
+  await sleep(600);
+
+  await run(`(() => {
+    const gif = [...document.querySelectorAll('button')]
+      .find((b) => b.textContent.trim() === 'GIF');
+    if (gif) gif.click();
+  })()`);
+  await sleep(600);
+
+  const formBersarang = await run(`(() => ({
+    bersarang: document.querySelectorAll('form form').length,
+    pickerTerbuka: Boolean(document.querySelector('[placeholder="Cari GIF..."]')),
+  }))()`);
+
+  check(
+    formBersarang.pickerTerbuka,
+    "picker GIF terbuka (tanpa ini pemeriksaannya hampa)",
+    formBersarang.pickerTerbuka ? "" : "picker tidak terbuka",
+  );
+  check(
+    formBersarang.bersarang === 0,
+    "tidak ada <form> di dalam <form>",
+    `${formBersarang.bersarang} form bersarang`,
+  );
+
+  console.log("\n==> [6/6] Tidak ada NotFoundError / insertBefore di konsol");
   const relevant = consoleErrors.filter((e) =>
     /insertBefore|NotFoundError|removeChild/i.test(String(e)),
   );

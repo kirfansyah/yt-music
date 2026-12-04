@@ -33,11 +33,23 @@ export type QueueItem = {
  * updated_at ditulis dari Node runtime (bukan now() Postgres) agar satu
  * domain clock dengan /api/time. Lihat komentar di migration 0001.
  */
+/**
+ * Mode ulangi, berlaku SE-ROOM.
+ *
+ *   off -> antrean habis ya berhenti
+ *   all -> lagu terakhir habis, antrean mulai lagi dari atas
+ *   one -> lagu yang sama diputar terus, antrean tidak tersentuh
+ */
+export type RepeatMode = "off" | "all" | "one";
+
+export const REPEAT_MODES: readonly RepeatMode[] = ["off", "all", "one"];
+
 export type RoomState = {
   room_id: string;
   current_item_id: string | null;
   is_playing: boolean;
   position_ms: number;
+  repeat_mode: RepeatMode;
   updated_at: string;
   version: number;
 };
@@ -82,6 +94,7 @@ export type ControlAction = { actor?: string } & (
   | { action: "seek"; positionMs: number }
   | { action: "skip"; expectedVersion?: number }
   | { action: "prev" }
+  | { action: "repeat"; mode: RepeatMode }
 );
 
 /** Baris tabel activity_log. */

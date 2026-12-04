@@ -1,10 +1,18 @@
 import { NextResponse } from "next/server";
-import { advanceRoom, pause, play, previousTrack, seek } from "@/lib/room";
+import {
+  advanceRoom,
+  pause,
+  play,
+  previousTrack,
+  seek,
+  setRepeatMode,
+} from "@/lib/room";
 import { errorResponse, readJson } from "@/lib/api-helpers";
 import { requireAdmin } from "@/lib/auth";
 import { logActivity } from "@/lib/activity";
 import { sanitizeNickname } from "@/lib/api-helpers";
-import type { ControlAction } from "@/lib/types";
+import { REPEAT_MODES } from "@/lib/types";
+import type { ControlAction, RepeatMode } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -73,6 +81,32 @@ export async function POST(request: Request, { params }: Params) {
       case "prev":
         note("prev");
         return NextResponse.json({ state: await previousTrack(roomId) });
+
+      case "repeat": {
+        /*
+         * Divalidasi di sini DAN dibatasi check constraint di database.
+         *
+         * Dua lapis karena akibat nilai salah tidak terlihat: advanceRoom
+         * hanya jatuh ke cabang "lainnya", mode ulanginya diam-diam mati, dan
+         * tidak ada error di mana pun yang menunjukkan penyebabnya.
+         */
+        const mode = body.mode as RepeatMode;
+        if (!REPEAT_MODES.includes(mode)) {
+          return NextResponse.json(
+            { error: "Mode ulangi tidak dikenal." },
+            { status: 400 },
+          );
+        }
+        logActivity(roomId, {
+          actor,
+          isAdmin: true,
+          action: "repeat",
+          detail: mode,
+        });
+        return NextResponse.json({
+          state: await setRepeatMode(roomId, mode),
+        });
+      }
 
       default:
         return NextResponse.json(

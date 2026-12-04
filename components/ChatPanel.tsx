@@ -189,13 +189,23 @@ export function ChatPanel({ roomId, nickname, clientId, isAdmin }: Props) {
         </p>
       )}
 
-      <form
-        className="relative flex flex-none items-center gap-1.5 border-t border-[var(--color-line)] pt-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void kirim("text", draft);
-        }}
-      >
+      {/*
+        Picker berada DI LUAR <form>, sebagai saudara sejajar.
+
+        HTML tidak mengizinkan <form> bersarang, dan picker punya form sendiri
+        untuk pencarian GIF. Saat ia dirender di dalam form pengirim pesan,
+        browser merapikan pohonnya sendiri — hasilnya berbeda dari yang dirender
+        server, dan itulah error hidrasinya.
+
+        Form pencarian di picker TIDAK dibuang begitu saja sebagai gantinya:
+        tombol "Cari" di dalamnya type="submit", jadi tanpa form sendiri ia akan
+        mengirim form chat — yaitu mengirim pesan kosong setiap kali orang
+        mencari GIF.
+
+        Pembungkus `relative` ini yang kini menjadi acuan posisi picker
+        (`absolute bottom-full`), menggantikan `relative` yang dulu ada di form.
+      */}
+      <div className="relative flex-none border-t border-[var(--color-line)] pt-2">
         {pickerOpen && (
           <StickerPicker
             onPick={(kind, body) => void kirim(kind, body)}
@@ -203,6 +213,13 @@ export function ChatPanel({ roomId, nickname, clientId, isAdmin }: Props) {
           />
         )}
 
+        <form
+          className="flex items-center gap-1.5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void kirim("text", draft);
+          }}
+        >
         <button
           type="button"
           title="Emoji, stiker, GIF"
@@ -233,7 +250,8 @@ export function ChatPanel({ roomId, nickname, clientId, isAdmin }: Props) {
         >
           <AddIcon className="h-4 w-4" />
         </button>
-      </form>
+        </form>
+      </div>
     </div>
   );
 }

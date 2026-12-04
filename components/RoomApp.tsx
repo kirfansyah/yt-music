@@ -5,6 +5,7 @@ import { useRoomState } from "@/hooks/useRoomState";
 import { usePresence } from "@/hooks/usePresence";
 import { useServerClock } from "@/hooks/useServerClock";
 import { useSyncedPlayback } from "@/hooks/useSyncedPlayback";
+import { useDocumentPip } from "@/hooks/useDocumentPip";
 import { usePlaylists } from "@/hooks/usePlaylists";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useRecommendations } from "@/hooks/useRecommendations";
@@ -31,7 +32,8 @@ import { OnlineList } from "./OnlineList";
 import { SoundPanel } from "./SoundPanel";
 import { DonateDialog } from "./DonateDialog";
 import { TvMode } from "./TvMode";
-import { VideoStage } from "./VideoStage";
+import { StageTabs } from "./StageTabs";
+import { PipStage } from "./PipStage";
 import { LyricsPanel } from "./LyricsPanel";
 import { MobileSheet } from "./MobileSheet";
 import { SetupNotice } from "./SetupNotice";
@@ -105,7 +107,6 @@ function RoomInner({
   const [createRoomOpen, setCreateRoomOpen] = useState(false);
   const [tvOpen, setTvOpen] = useState(false);
   const [donateOpen, setDonateOpen] = useState(false);
-  const [lyricsOpen, setLyricsOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
 
   /** Dipakai pintasan "/" untuk melompat ke kotak pencarian. */
@@ -118,13 +119,41 @@ function RoomInner({
     setStageState(getStoredStage());
   }, []);
 
+  /**
+   * `stage` adalah SATU-SATUNYA sumber kebenaran untuk area utama.
+   *
+   * Sebelumnya ada state `lyricsOpen` terpisah yang disetel di empat tempat
+   * berbeda, dan tiga di antaranya melewati fungsi ini — akibatnya saklar bisa
+   * menunjuk "Lirik" sementara yang tampil justru hasil pencarian, atau
+   * menutup lirik membuat area utama kosong sama sekali. Sekarang nilainya
+   * DITURUNKAN (lihat `lyricsOpen` di bawah), jadi keadaan yang tidak
+   * konsisten itu tidak mungkin lagi terbentuk.
+   */
   const setStage = useCallback((mode: StageMode) => {
     setStageState(mode);
     storeStage(mode);
-    // Lirik dan video berbagi area yang sama, jadi memilih salah satunya
-    // otomatis menutup yang lain.
-    setLyricsOpen(mode === "lyrics");
   }, []);
+
+  /**
+   * Buka/tutup lirik, kembali ke panggung SEBELUMNYA.
+   *
+   * Disimpan di ref karena tujuannya mengingat satu langkah ke belakang, bukan
+   * mempengaruhi render. Tanpa ini, menutup lirik selalu mendarat di Video —
+   * jadi menekan `L` dua kali dari Beranda memindahkan orang ke tempat yang
+   * tidak pernah mereka minta.
+   */
+  const stageBeforeLyricsRef = useRef<StageMode>("video");
+
+  const toggleLyrics = useCallback(() => {
+    setStageState((sekarang) => {
+      const berikutnya =
+        sekarang === "lyrics" ? stageBeforeLyricsRef.current : "lyrics";
+      if (sekarang !== "lyrics") stageBeforeLyricsRef.current = sekarang;
+      storeStage(berikutnya);
+      return berikutnya;
+    });
+  }, []);
+
 
   /**
    * Lebar panel kanan, bisa digeser dan tersimpan LOKAL per PC.
@@ -196,23 +225,37 @@ function RoomInner({
     nickname,
   });
 
+  /* ------------------------------------------------------------------ */
+  /* Jendela mengapung (picture-in-picture)                              */
+  /* ------------------------------------------------------------------ */
+
+  const pip = useDocumentPip();
+
+  /*
+   * Wadah player di dalam jendela mengapung.
+   *
+   * Diterima dari PipStage SETELAH iframe /pip.html selesai dimuat, lalu
+   * diserahkan ke engine. Urutannya penting: memanggil remount sebelum
+   * wadahnya ada akan membangun player di tempat yang belum siap.
+   */
+  const [pipHost, setPipHost] = useState<HTMLElement | null>(null);
+
+  const remount = playback.remount;
+  useEffect(() => {
+    remount(pip.pipWindow ? pipHost : null);
+  }, [remount, pip.pipWindow, pipHost]);
+
+  const togglePip = useCallback(() => {
+    if (pip.pipWindow) pip.close();
+    else void pip.open();
+  }, [pip]);
+
   /* --- pencarian --- */
   const [query, setQuery] = useState("");
   const [tracks, setTracks] = useState<Track[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [submittedQuery, setSubmittedQuery] = useState("");
-
-  /*
-   * Mengetik di kotak pencarian menutup lirik.
-   *
-   * Lirik dan hasil pencarian kini berbagi area yang sama (<main>), dan lirik
-   * didahulukan. Tanpa efek ini, mengetik pencarian tidak akan menampilkan
-   * apa-apa — hasilnya tertutup lirik, dan tidak jelas kenapa.
-   */
-  useEffect(() => {
-    if (query.trim()) setLyricsOpen(false);
-  }, [query]);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -787,13 +830,67 @@ function RoomInner({
   const isPlaying = state?.is_playing ?? false;
 
   /*
-   * Video ditampilkan hanya saat benar-benar dilihat: mode video dipilih, ada
-   * lagu aktif, dan area utama tidak sedang dipakai hasil pencarian.
+   * Apa yang tampil di area utama, SELURUHNYA diturunkan dari `stage`.
    *
-   * Di luar itu host tetap terpasang — hanya digeser ke luar layar — supaya
-   * pemutarannya tidak pernah terputus.
+   * Tidak ada satu pun state tambahan di sini, dan itu disengaja: begitu ada
+   * dua sumber kebenaran untuk "apa yang sedang tampil", keduanya akan saling
+   * mendahului dan saklarnya menunjuk hal yang berbeda dari isinya.
+   *
+   * Hasil pencarian mengambil alih area utama, jadi keduanya ikut mati saat
+   * ada yang diketik. Konsekuensi yang justru diinginkan: mengosongkan
+   * pencarian MENGEMBALIKAN tampilan ke mode sebelumnya, bukan melemparkannya
+   * ke rekomendasi.
+   *
+   * Host player sendiri tetap terpasang apa pun yang tampil — hanya digeser ke
+   * luar layar — supaya pemutarannya tidak pernah terputus.
    */
-  const tampilVideo = stage === "video" && Boolean(currentItem) && !query.trim();
+  const sedangMencari = Boolean(query.trim());
+  const tampilVideo =
+    stage === "video" && Boolean(currentItem) && !sedangMencari;
+  const lyricsOpen =
+    stage === "lyrics" && Boolean(currentItem) && !sedangMencari;
+
+  /*
+   * Beranda adalah SISANYA, bukan syarat tersendiri.
+   *
+   * Ditulis begitu dengan sengaja: dengan `stage === "home"` sebagai syarat,
+   * ada keadaan yang lolos dari ketiganya — mis. stage "video" sementara belum
+   * ada lagu aktif — dan area utama jadi kosong sama sekali. Itu persis cacat
+   * yang pernah terjadi saat menutup lirik. Sebagai sisa, keadaan kosong itu
+   * tidak mungkin terbentuk.
+   */
+  const tampilBeranda = !sedangMencari && !tampilVideo && !lyricsOpen;
+
+  /*
+   * Posisi gulir <main> dikosongkan setiap kali isinya berganti.
+   *
+   * Panel lirik tidak punya area gulir sendiri — `scrollIntoView` di
+   * LyricsPanel menggulirkan <main>. Jadi selama lirik berjalan, scrollTop
+   * naik terus, dan saat lirik ditutup nilai itu TERTINGGAL di tampilan
+   * berikutnya yang isinya sudah berbeda sama sekali.
+   *
+   * Di mode video akibatnya tidak bisa diperbaiki pengguna: <main> di sana
+   * ber-`overflow-hidden`, dan overflow:hidden tidak mengosongkan scrollTop —
+   * ia hanya menghapus cara mengubahnya. Tidak ada scrollbar, roda mouse diam.
+   * Saklar Beranda|Video|Lirik tergulir keluar area dan tidak bisa dijangkau.
+   *
+   * Hanya terlihat di jendela PENDEK: di jendela tinggi mode video tidak
+   * meluber, jadi browser memangkas scrollTop ke 0 dengan sendirinya. Itu
+   * sebabnya uji 1400×900 dan 360×740 kemarin lolos tanpa menangkapnya.
+   *
+   * Dikosongkan ke atas, bukan diingat per tab: posisi gulir satu tampilan
+   * tidak punya arti di tampilan lain, dan menyimpannya per tab menambah state
+   * yang bisa basi.
+   */
+  const mainRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    // Mode lirik mengatur gulirannya SENDIRI. Effect anak berjalan lebih dulu
+    // daripada effect induk, jadi tanpa syarat ini baris aktif yang baru saja
+    // ditarik ke tengah akan langsung tersentak kembali ke atas.
+    if (lyricsOpen) return;
+    mainRef.current?.scrollTo({ top: 0 });
+  }, [stage, sedangMencari, lyricsOpen]);
 
   /*
    * Dimatikan selama ada dialog terbuka.
@@ -802,12 +899,20 @@ function RoomInner({
    * Escape di dialog akan berebut dengan pintasan. Dialog punya penanganan
    * tombolnya sendiri, jadi pintasan global harus mengalah.
    */
+  /*
+   * Yang tersisa hanyalah dialog yang memang MODAL.
+   *
+   * `!lyricsOpen` dicabut dari sini: syarat itu benar ketika lirik masih berupa
+   * lapisan layar penuh dengan penanganan tombolnya sendiri. Sejak lirik pindah
+   * ke dalam <main> sebagai salah satu tampilan biasa, ia membuat tab Lirik
+   * mematikan Spasi, N, P, dan panah sekaligus — padahal justru di sanalah
+   * orang paling mungkin ingin mengatur pemutaran sambil membaca lirik.
+   */
   const shortcutsEnabled =
     !dialogOpen &&
     !pinDialogOpen &&
     !settingsOpen &&
     !createRoomOpen &&
-    !lyricsOpen &&
     !tvOpen &&
     !donateOpen &&
     joined;
@@ -831,7 +936,7 @@ function RoomInner({
       void control({ action: "seek", positionMs: clamped });
     },
     onToggleMute: playback.toggleMuted,
-    onToggleLyrics: () => setLyricsOpen((v) => !v),
+    onToggleLyrics: toggleLyrics,
     onFocusSearch: () => searchRef.current?.focus(),
   });
 
@@ -1114,6 +1219,7 @@ function RoomInner({
             onVolumeChange={playback.setVolume}
             onToggleMuted={playback.toggleMuted}
             onPlaybackRateChange={playback.setPlaybackRate}
+            isAdmin={isAdmin}
             className="flex-none rounded-full p-2 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"
           />
         </div>
@@ -1212,7 +1318,22 @@ function RoomInner({
       {/* Isi */}
       <div className="flex min-h-0 flex-1">
         {/* Kiri: hasil pencarian */}
-        <main className="min-w-0 flex-1 overflow-y-auto px-3 py-4 lg:px-6">
+        {/*
+          Di MODE VIDEO, <main> berhenti menggulir dan menjadi kolom tetap:
+          videonya melekat, dan rak di bawahnya mendapat area gulirnya sendiri.
+          Tanpa itu, menggulir untuk melihat rak membuat videonya tergeser naik
+          dan hilang — padahal video justru yang sedang ditonton.
+
+          Di luar mode video, <main> TETAP menggulir. Itu bukan kelonggaran:
+          panel lirik bergantung padanya — `scrollIntoView` menggulirkan <main>
+          dan kepala panelnya `sticky` terhadapnya.
+        */}
+        <main
+          ref={mainRef}
+          className={`flex min-w-0 flex-1 flex-col px-3 py-4 lg:px-6 ${
+            tampilVideo ? "overflow-hidden" : "overflow-y-auto"
+          }`}
+        >
           {clockWarning && (
             <p className="mb-3 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-2 text-xs text-[var(--color-muted)]">
               {clockWarning}
@@ -1267,56 +1388,130 @@ function RoomInner({
             karena YouTube MENGGANTI node itu dengan <iframe> — dan node React
             yang diganti membuat setiap penyisipan sibling melempar
             NotFoundError: insertBefore.
+
+            `min-h-0` menggantikan `flex-none` yang dulu ada di sini. Dengan
+            flex-none, kotak 16/9 menolak menyusut: di jendela pendek ia plus
+            saklar di atasnya melebihi tinggi <main>, dan karena <main>
+            ber-overflow-hidden di mode video, bagian bawah videonya terpotong
+            PERMANEN — tidak ada scrollbar, roda mouse diam. Sekarang ia
+            memakai `flex: 0 1 auto` bawaan, jadi ia menyusut hanya saat
+            ruangnya memang kurang. Terukur: 48px meluber sebelum perubahan
+            ini, nol sesudahnya.
           */}
           <div
             ref={playback.hostRef}
-            aria-hidden={!tampilVideo}
-            className={`yt-engine-host${tampilVideo ? " yt-engine-visible" : ""}`}
+            aria-hidden={!tampilVideo || Boolean(pip.pipWindow)}
+            className={`yt-engine-host${
+              tampilVideo && !pip.pipWindow
+                ? " yt-engine-visible order-2 min-h-0"
+                : ""
+            }`}
           />
 
-          {/* Saklar Video | Lirik. Muncul hanya saat ada lagu aktif dan tidak
-              sedang mencari — hasil pencarian memakai area yang sama. */}
-          {currentItem && !query.trim() && (
-            <VideoStage
-              mode={stage}
-              onModeChange={setStage}
-              hasTrack={Boolean(currentItem)}
-              title={currentItem.title}
-              artist={currentItem.artist}
-            />
+          {/*
+            Slot video saat videonya sedang mengapung.
+
+            Host di atas tetap terpasang dan tetap di posisi yang sama — ia
+            hanya kosong, karena playernya sedang dibangun di jendela lain.
+            Tanpa keterangan ini, mode Video akan terlihat seperti rusak:
+            kotak hitam tanpa sebab yang kelihatan.
+          */}
+          {tampilVideo && pip.pipWindow && (
+            <div className="order-2 flex aspect-video w-full min-h-0 flex-col items-center justify-center gap-3 overflow-hidden rounded-[var(--radius-card)] bg-[var(--color-surface-2)] text-center">
+              <p className="text-sm text-[var(--color-muted)]">
+                Video sedang di jendela mengapung
+              </p>
+              <button
+                type="button"
+                onClick={() => pip.close()}
+                className="rounded-full bg-[var(--color-surface-3)] px-4 py-1.5 text-xs font-medium transition hover:bg-[var(--color-accent)] hover:text-white"
+              >
+                Kembalikan ke sini
+              </button>
+            </div>
           )}
 
-          {lyricsOpen && currentItem ? (
-            <LyricsPanel
-              item={currentItem}
-              positionMs={playback.positionMs}
-              onClose={() => setLyricsOpen(false)}
-            />
-          ) : !query.trim() ? (
-            <HomeRecommendations
-              top={topTracks}
-              topError={topError}
-              radio={radioTracks}
-              radioError={radioError}
-              loading={recommendationsLoading}
-              seedTitle={seedTrack?.title ?? null}
-              pendingVideoIds={pendingVideoIds}
-              onAdd={addToQueue}
-              onSearch={setQuery}
-            />
-          ) : (
-          <SearchResults
-            tracks={tracks}
-            loading={searching}
-            error={searchError}
-            query={submittedQuery || query}
-            pendingVideoIds={pendingVideoIds}
-            playlists={playlists}
-            onAdd={addToQueue}
-            onAddToPlaylist={addTrackToPlaylist}
-            onCreatePlaylist={createPlaylist}
-          />
+          {/*
+            Saklar Beranda | Video | Lirik. Disembunyikan hanya saat sedang
+            mencari — hasil pencarian memakai area yang sama.
+
+            Dirender walau BELUM ada lagu aktif: Beranda tetap bermakna tanpa
+            lagu, dan Video/Lirik cukup dinonaktifkan. Menyembunyikan seluruh
+            saklar saat antrean kosong membuat tata letaknya melompat setiap
+            kali lagu mulai dan berhenti.
+
+            `order-1` menaikkannya DI ATAS video secara visual, padahal di DOM
+            ia berada SESUDAH host. Urutan DOM-nya tidak boleh ditukar:
+            memindahkan <iframe> membuat browser memuat ulang isinya, dan
+            lagunya mulai dari nol. Flexbox yang membalik tampilannya, bukan
+            DOM-nya.
+          */}
+          {!sedangMencari && (
+            <div className="order-1 flex-none">
+              <StageTabs
+                mode={stage}
+                onModeChange={setStage}
+                hasTrack={Boolean(currentItem)}
+                title={currentItem?.title ?? null}
+                artist={currentItem?.artist ?? null}
+                pipSupported={pip.supported}
+                pipOpen={Boolean(pip.pipWindow)}
+                onPipToggle={togglePip}
+              />
+            </div>
           )}
+
+          {/*
+            Isi area utama selain video.
+
+            Pembungkus gulir terpisah yang dulu ada di sini SUDAH TIDAK
+            DIPERLUKAN: sejak Beranda punya tabnya sendiri, mode Video tidak
+            lagi punya apa pun di bawah videonya, jadi tidak ada yang perlu
+            digulir tanpa menggeser video. Di mode Video seluruh blok ini
+            memang tidak merender apa-apa.
+
+            Blok ini tetap ditaruh SETELAH host, bukan membungkusnya: menambah
+            pembungkus sebelum host akan menggeser posisi host di antara
+            saudara-saudaranya, dan React merekonsiliasi anak tanpa key
+            berdasarkan posisi — host-nya bisa di-remount dan lagunya kembali
+            ke nol.
+          */}
+          <div className="order-3">
+            {lyricsOpen && currentItem ? (
+              <LyricsPanel
+                item={currentItem}
+                positionMs={playback.positionMs}
+                // Lewat toggleLyrics, supaya saklarnya ikut berpindah DAN
+                // kembali ke panggung asal. Menyetel tampilan saja dulu
+                // meninggalkan stage di "lyrics", dan area utama jadi kosong.
+                onClose={toggleLyrics}
+              />
+            ) : sedangMencari ? (
+              <SearchResults
+                tracks={tracks}
+                loading={searching}
+                error={searchError}
+                query={submittedQuery || query}
+                pendingVideoIds={pendingVideoIds}
+                playlists={playlists}
+                onAdd={addToQueue}
+                onAddToPlaylist={addTrackToPlaylist}
+                onCreatePlaylist={createPlaylist}
+              />
+            ) : tampilBeranda ? (
+              <HomeRecommendations
+                top={topTracks}
+                topError={topError}
+                radio={radioTracks}
+                radioError={radioError}
+                loading={recommendationsLoading}
+                seedTitle={seedTrack?.title ?? null}
+                pendingVideoIds={pendingVideoIds}
+                onAdd={addToQueue}
+                onSearch={setQuery}
+              />
+            ) : null}
+          </div>
         </main>
 
         {/* Kanan: antrean & playlist */}
@@ -1388,13 +1583,15 @@ function RoomInner({
         isConductor={isConductor}
         listenerCount={participants.length}
         isAdmin={isAdmin}
+        repeatMode={state?.repeat_mode ?? "off"}
+        onRepeatChange={(mode) => void control({ action: "repeat", mode })}
         playlists={playlists}
         lyricsOpen={lyricsOpen}
-        // Memakai setStage, BUKAN setLyricsOpen langsung: lirik dan video
-        // berbagi area yang sama, jadi keduanya harus melewati satu jalur.
-        // Kalau tidak, saklar bisa menunjuk "Video" sementara yang tampil
-        // justru lirik.
-        onOpenLyrics={() => setStage(stage === "lyrics" ? "video" : "lyrics")}
+        // Lewat jalur yang SAMA dengan pintasan `L` dan saklar panggung:
+        // lirik, video, dan beranda berbagi area yang sama, jadi semuanya
+        // harus melewati satu pintu. Kalau tidak, saklar bisa menunjuk satu
+        // hal sementara yang tampil hal lain.
+        onOpenLyrics={toggleLyrics}
         onOpenPanel={() => setSheetOpen(true)}
         onTogglePlay={() =>
           void control({ action: isPlaying ? "pause" : "play" })
@@ -1412,6 +1609,29 @@ function RoomInner({
         <div className="pointer-events-none fixed bottom-24 left-1/2 z-40 -translate-x-1/2 rounded-full bg-[var(--color-surface-3)] px-4 py-2 text-xs shadow-lg">
           {toast}
         </div>
+      )}
+
+      {/*
+        Jendela mengapung. Isinya dirender lewat portal ke dokumen jendela itu,
+        jadi ia tetap bagian dari pohon React ini — state room, wewenang
+        pengatur, dan judul lagunya mengalir ke sana tanpa jalur terpisah.
+      */}
+      {pip.pipWindow && (
+        <PipStage
+          pipWindow={pip.pipWindow}
+          title={currentItem?.title ?? null}
+          artist={currentItem?.artist ?? null}
+          isPlaying={isPlaying}
+          isAdmin={isAdmin}
+          audioBlocked={playback.audioBlocked}
+          onEnableAudio={playback.enableAudio}
+          onTogglePlay={() =>
+            void control({ action: isPlaying ? "pause" : "play" })
+          }
+          onNext={() => void control({ action: "skip" })}
+          onPrev={() => void control({ action: "prev" })}
+          onHostReady={setPipHost}
+        />
       )}
     </div>
   );

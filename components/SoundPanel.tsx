@@ -11,6 +11,8 @@ type Props = {
   onVolumeChange: (volume: number) => void;
   onToggleMuted: () => void;
   onPlaybackRateChange: (rate: number) => void;
+  /** Menentukan pintasan mana yang ditandai "butuh pengatur". */
+  isAdmin: boolean;
   className?: string;
 };
 
@@ -33,6 +35,23 @@ type Props = {
  * Semuanya lokal per PC: mengubah apa pun di sini tidak mengganggu orang lain.
  */
 
+/**
+ * Pintasan keyboard, disalin dari hooks/useKeyboardShortcuts.ts.
+ *
+ * Disimpan sebagai data di sini, bukan diimpor dari hook-nya: hook itu memetakan
+ * tombol ke FUNGSI, sedangkan yang dibutuhkan di sini adalah keterangan untuk
+ * dibaca manusia. Memaksa satu struktur melayani keduanya hanya membuat hook-nya
+ * memikirkan tampilan.
+ */
+const PINTASAN: { tombol: string; aksi: string; pengatur?: boolean }[] = [
+  { tombol: "Spasi / K", aksi: "Putar atau jeda", pengatur: true },
+  { tombol: "N / P", aksi: "Lagu berikutnya / sebelumnya", pengatur: true },
+  { tombol: "← →", aksi: "Geser 5 detik", pengatur: true },
+  { tombol: "M", aksi: "Bisukan (hanya PC ini)" },
+  { tombol: "L", aksi: "Buka / tutup lirik" },
+  { tombol: "/", aksi: "Lompat ke kotak pencarian" },
+];
+
 /** Preset volume. Angka tetap, bukan pengali. */
 const PRESETS: { label: string; volume: number }[] = [
   { label: "Senyap", volume: 15 },
@@ -47,6 +66,7 @@ export function SoundPanel({
   onVolumeChange,
   onToggleMuted,
   onPlaybackRateChange,
+  isAdmin,
   className,
 }: Props) {
   const [open, setOpen] = useState(false);
@@ -165,6 +185,53 @@ export function SoundPanel({
                 {rate}&times;
               </button>
             ))}
+          </div>
+
+          {/*
+            Daftar pintasan.
+
+            Ditaruh di sini, bukan di dialog tersendiri: panel ini sudah berisi
+            kontrol lokal per-PC, jadi tempatnya masuk akal dan tidak menambah
+            satu ikon lagi di header.
+
+            Penanda "pengatur" penting: tanpa itu, peserta biasa akan menekan
+            Spasi, tidak terjadi apa-apa, lalu mengira pintasannya rusak —
+            padahal memang hanya pengatur yang boleh mengubah pemutaran room.
+          */}
+          <div className="mb-3 border-t border-[var(--color-line)] pt-2.5">
+            <p className="mb-1.5 text-[11px] font-semibold tracking-wide text-[var(--color-muted)] uppercase">
+              Pintasan keyboard
+            </p>
+            <ul className="space-y-1 text-[11px] text-[var(--color-muted)]">
+              {PINTASAN.map((p) => (
+                <li key={p.tombol} className="flex items-baseline gap-2">
+                  <kbd className="flex-none rounded border border-[var(--color-line)] bg-[var(--color-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--color-text)]">
+                    {p.tombol}
+                  </kbd>
+                  <span className="min-w-0 flex-1">{p.aksi}</span>
+                  {p.pengatur && (
+                    <span
+                      className={`flex-none text-[10px] ${
+                        isAdmin
+                          ? "text-[var(--color-muted)]/60"
+                          : "text-[var(--color-accent)]"
+                      }`}
+                      title={
+                        isAdmin
+                          ? "Kamu pengatur room ini, jadi pintasan ini aktif"
+                          : "Hanya pengatur yang bisa mengubah pemutaran room"
+                      }
+                    >
+                      pengatur
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 text-[11px] leading-relaxed text-[var(--color-muted)]/80">
+              Tidak berlaku selagi mengetik, dan selagi fokus berada di dalam
+              video saat kontrol YouTube dinyalakan.
+            </p>
           </div>
 
           {/*

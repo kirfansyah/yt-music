@@ -38,6 +38,24 @@ export function useYouTubeEngine(options: Options = {}) {
   const playerRef = useRef<YTPlayer | null>(null);
   const loadedVideoRef = useRef<string | null>(null);
 
+  /*
+   * Wadah pengganti, dipakai saat playernya pindah ke jendela mengapung.
+   *
+   * Disimpan di ref, bukan state, karena yang memicu pembangunan ulang adalah
+   * `generation` — dengan begitu "pindah ke wadah ini" dan "bangun ulang"
+   * selalu terjadi dalam satu langkah, bukan dua render yang bisa berselisih.
+   */
+  const altHostRef = useRef<HTMLElement | null>(null);
+
+  /**
+   * Nomor urut player. Naik setiap kali playernya dibangun ulang.
+   *
+   * Dipakai useSyncedPlayback untuk tahu bahwa lagunya harus dimuat lagi:
+   * player baru tidak memuat apa pun, sementara ref "lagu yang sudah dimuat"
+   * di sana masih menyimpan lagu milik player lama.
+   */
+  const [generation, setGeneration] = useState(0);
+
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -69,13 +87,16 @@ export function useYouTubeEngine(options: Options = {}) {
   useEffect(() => {
     let cancelled = false;
 
+    const wrapper = altHostRef.current ?? hostRef.current;
+
     async function boot() {
-      const wrapper = hostRef.current;
       if (!wrapper) return;
 
       let YT;
       try {
-        YT = await loadYouTubeApi();
+        // Jendela PEMILIK wadah, bukan jendela utama: iframe YouTube mengirim
+        // event ke window.parent, jadi API-nya harus ada di jendela itu juga.
+        YT = await loadYouTubeApi(wrapper.ownerDocument.defaultView);
       } catch (e) {
         if (!cancelled) {
           setError(
@@ -113,29 +134,30 @@ export function useYouTubeEngine(options: Options = {}) {
        * `wrapper` sendiri tetap milik React dan tidak pernah diganti, jadi ia
        * menjadi titik acuan yang sah bagi sibling mana pun.
        */
-      const mount = document.createElement("div");
+      const mount = wrapper.ownerDocument.createElement("div");
       wrapper.replaceChildren(mount);
 
       const player = new YT.Player(mount, {
         playerVars: {
           autoplay: 0,
           /*
-           * Kontrol bawaan YouTube dinyalakan PERMANEN, bukan per mode.
+           * Kontrol bawaan YouTube DIMATIKAN permanen.
            *
-           * Inilah satu-satunya jalan ke picture-in-picture: video berada di
-           * iframe lintas-origin, jadi halaman ini tidak bisa memanggil
-           * requestPictureInPicture() sendiri. Tombol PiP dan layar penuh
-           * harus datang dari player YouTube-nya sendiri.
+           * Dengan controls: 1, YouTube tetap memunculkan bar kontrolnya
+           * sendiri saat memuat dan saat status berubah — pointer-events: none
+           * menahan mouse, tapi tidak menahan itu. Hasilnya progress bar dan
+           * tombol putar terlihat DUA KALI: di dalam video dan di player bar.
            *
-           * Tidak diganti-ganti per mode karena playerVars hanya dibaca saat
-           * player DIBUAT; mengubahnya menuntut player dibangun ulang, dan itu
-           * menghentikan lagu yang sedang berjalan di PC ini.
+           * Dulu ia dinyalakan sebagai satu-satunya jalan ke picture-in-picture.
+           * Alasan itu sudah tidak berlaku: PiP sekarang dibuat sendiri lewat
+           * Document Picture-in-Picture (lihat hooks/useDocumentPip.ts), jadi
+           * tidak ada lagi yang perlu dipinjam dari kontrol YouTube.
            *
-           * Saat mode audio, player berada di luar layar (lihat
-           * .yt-engine-host di globals.css), jadi kontrol yang menyala tidak
-           * terlihat dan tidak bisa disentuh siapa pun.
+           * Akibat sampingannya justru bagus: tanpa kontrol, fokus tidak bisa
+           * masuk ke dalam iframe lintas-origin, sehingga pintasan keyboard
+           * tidak mungkin lagi mati karena tertelan iframe.
            */
-          controls: 1,
+          controls: 0,
           disablekb: 1,
           playsinline: 1,
           rel: 0,
@@ -165,6 +187,17 @@ export function useYouTubeEngine(options: Options = {}) {
             }
           },
           onStateChange: (event) => {
+            /*
+             * `cancelled` diperiksa DULU, dan itu bukan kehati-hatian kosong.
+             *
+             * Membongkar player membuat YouTube melaporkan ENDED. Tanpa penjaga
+             * ini, setiap pembangunan ulang — yaitu setiap kali video masuk
+             * atau keluar jendela mengapung — terbaca sebagai "lagu habis" dan
+             * antrean MELOMPAT satu lagu. Terukur: membuka PiP membawa room
+             * dari UJI-1 ke UJI-2 tanpa ada yang meminta.
+             */
+            if (cancelled) return;
+
             if (event.data === PlayerState.ENDED) {
               callbacksRef.current.onEnded?.();
             }
@@ -182,6 +215,38 @@ export function useYouTubeEngine(options: Options = {}) {
             setAutoplayBlocked(true);
           },
           onError: (event) => {
+            /*
+             * Penjaga yang sama, dan di sini akibatnya lebih parah.
+             *
+             * Player yang sedang dibongkar melaporkan error — kode 2 dan 5
+             * terukur muncul persis saat itu. Tanpa penjaga ini, setiap
+             * pembangunan ulang membuat lagu yang BAIK-BAIK SAJA ditandai
+             * `unplayable: true` di database lalu dilewati, dan tandanya
+             * menetap: lagu itu tidak akan pernah diputar lagi di room mana
+             * pun sampai ada yang membersihkannya dengan tangan.
+             *
+             * Terukur di harness: tiga lagu sehat habis ditandai unplayable
+             * hanya karena playernya dibangun ulang.
+             */
+            if (cancelled) return;
+
+            /*
+             * Error dari player yang BELUM memuat lagu apa pun diabaikan.
+             *
+             * `onUnplayable` menyalahkan lagu yang sedang aktif di room — dan
+             * itu benar hanya kalau player ini memang sedang memutarnya.
+             * Player yang baru dibangun belum memuat apa-apa, jadi errornya
+             * tidak mungkin tentang lagu itu.
+             *
+             * Terukur: setiap kali video pindah ke jendela mengapung, player
+             * barunya melaporkan error 2 sebelum sempat memuat apa pun, dan
+             * lagu yang sehat ditandai `unplayable: true` di database. Tanda
+             * itu MENETAP — lagunya tidak akan pernah diputar lagi di room
+             * mana pun sampai ada yang membersihkannya dengan tangan. Tiga
+             * lagu sehat habis dilewati begitu sebelum penjaga ini dipasang.
+             */
+            if (!loadedVideoRef.current) return;
+
             // 101/150 = dilarang disematkan. 2/5/100 = id salah, masalah player,
             // atau video hilang. Semuanya sama-sama tidak bisa diputar di sini.
             if (
@@ -201,25 +266,32 @@ export function useYouTubeEngine(options: Options = {}) {
 
     return () => {
       cancelled = true;
+
+      // Wajib: tanpa ini, efek sinkronisasi di useSyncedPlayback akan terus
+      // memanggil player yang sudah dibongkar selama jeda pembangunan ulang.
+      setReady(false);
+
       try {
         playerRef.current?.destroy();
       } catch {
         // Player bisa sudah dibongkar lebih dulu saat hot reload.
       }
 
-      // Kosongkan pembungkus setelah destroy, supaya hot reload tidak
-      // meninggalkan iframe yatim di dalamnya. Aman dilakukan React tidak
-      // mengelola isi pembungkus ini.
+      /*
+       * Yang dikosongkan adalah pembungkus yang BENAR-BENAR dipakai, bukan
+       * selalu hostRef. Saat playernya tadi dibangun di jendela mengapung,
+       * mengosongkan host utama akan meninggalkan iframe yatim di jendela itu.
+       */
       try {
-        hostRef.current?.replaceChildren();
+        wrapper?.replaceChildren();
       } catch {
-        // Pembungkusnya bisa sudah dilepas React lebih dulu.
+        // Pembungkusnya bisa sudah lenyap bersama jendelanya.
       }
 
       playerRef.current = null;
       loadedVideoRef.current = null;
     };
-  }, []);
+  }, [generation]);
 
   const engine = useRef<YtEngine>({
     load(videoId, startSeconds, autoplay) {
@@ -286,6 +358,22 @@ export function useYouTubeEngine(options: Options = {}) {
     setAutoplayBlocked(false);
   }, []);
 
+  /**
+   * Memindahkan player ke wadah lain, atau mengembalikannya ke host utama
+   * dengan `null`.
+   *
+   * Playernya memang DIBANGUN ULANG, bukan dipindahkan: memindahkan sebuah
+   * <iframe> di DOM membuat browser memuat ulang isinya, jadi "dipindahkan"
+   * dan "dibangun ulang" menghasilkan hal yang sama — dan membangun ulang
+   * setidaknya jujur tentang itu. Posisi lagunya menyusul sendiri dari room,
+   * jalur yang sama dengan setiap kali halaman dimuat.
+   */
+  const remount = useCallback((el: HTMLElement | null) => {
+    if (altHostRef.current === el) return;
+    altHostRef.current = el;
+    setGeneration((g) => g + 1);
+  }, []);
+
   return {
     hostRef,
     engine,
@@ -294,5 +382,7 @@ export function useYouTubeEngine(options: Options = {}) {
     nudgeSupported,
     autoplayBlocked,
     enableAudio,
+    remount,
+    generation,
   };
 }

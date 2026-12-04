@@ -22,6 +22,7 @@ export type ActivityAction =
   | "skip"
   | "prev"
   | "seek"
+  | "repeat"
   | "queue_add"
   | "queue_remove"
   | "queue_reorder"

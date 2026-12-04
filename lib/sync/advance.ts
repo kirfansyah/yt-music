@@ -86,3 +86,51 @@ export function participantRank(
 
   return hashRank(clientId);
 }
+
+/* ------------------------------------------------------------------ */
+/* Ke mana antrean maju saat lagu habis                                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Keputusan advance, dipisahkan dari database supaya bisa diuji.
+ *
+ *   ulangi-lagu  -> lagu yang sama diputar lagi, antrean tidak disentuh
+ *   maju         -> pindah ke `nextId`
+ *   putaran-baru -> riwayat dikosongkan, antrean mulai lagi dari atas
+ *   berhenti     -> tidak ada lagi yang bisa diputar
+ */
+export type RencanaAdvance =
+  | { kind: "ulangi-lagu" }
+  | { kind: "maju"; nextId: string }
+  | { kind: "putaran-baru" }
+  | { kind: "berhenti" };
+
+/**
+ * Memutuskan apa yang terjadi setelah sebuah lagu habis.
+ *
+ * Dipisahkan dari `advanceRoom` dengan sengaja: cabangnya tiga, dan dua di
+ * antaranya hanya terjadi di ujung antrean — keadaan yang mahal untuk
+ * dihasilkan lewat database sungguhan, dan karena itu mudah dibiarkan tidak
+ * teruji sama sekali.
+ *
+ * @param repeatMode  mode ulangi room
+ * @param outgoingId  lagu yang barusan habis, null bila room memang kosong
+ * @param nextId      lagu berikutnya yang BISA diputar, null bila sudah habis
+ */
+export function rencanaAdvance(
+  repeatMode: string | null | undefined,
+  outgoingId: string | null,
+  nextId: string | null,
+): RencanaAdvance {
+  // "one" hanya berarti sesuatu kalau memang ada lagu yang sedang diputar.
+  // Tanpa syarat ini, room kosong akan terkunci mengulang ketiadaan.
+  if (repeatMode === "one" && outgoingId) return { kind: "ulangi-lagu" };
+
+  if (nextId) return { kind: "maju", nextId };
+
+  // Antrean habis. Hanya mode "all" yang memulai putaran baru; mode lain —
+  // termasuk nilai tak dikenal dari database lama — berhenti seperti biasa.
+  if (repeatMode === "all") return { kind: "putaran-baru" };
+
+  return { kind: "berhenti" };
+}

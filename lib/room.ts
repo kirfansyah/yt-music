@@ -6,7 +6,14 @@ import {
   renumbered,
 } from "./sort-order";
 import { mayDeleteOwnItem } from "./queue-permissions";
-import type { PlaylistItem, QueueItem, RoomState, Track } from "./types";
+import { rencanaAdvance } from "./sync/advance";
+import type {
+  PlaylistItem,
+  QueueItem,
+  RepeatMode,
+  RoomState,
+  Track,
+} from "./types";
 
 /**
  * Operasi tulis terhadap state room. HANYA untuk server (memakai service role).
@@ -241,7 +248,10 @@ export async function requireRoom(roomId: string): Promise<void> {
 /* ------------------------------------------------------------------ */
 
 type StatePatch = Partial<
-  Pick<RoomState, "current_item_id" | "is_playing" | "position_ms">
+  Pick<
+    RoomState,
+    "current_item_id" | "is_playing" | "position_ms" | "repeat_mode"
+  >
 >;
 
 /**
@@ -750,15 +760,59 @@ export async function advanceRoom(
   const outgoingId = state.current_item_id;
   const next = await loadNextUpNext(roomId, outgoingId);
 
+  const rencana = rencanaAdvance(state.repeat_mode, outgoingId, next?.id ?? null);
+
+  /*
+   * Ulangi satu lagu.
+   *
+   * Lagunya TIDAK ditandai played_at: ia tidak selesai, ia berulang. Menandai
+   * played_at akan membuangnya dari "berikutnya" dan menumpuk riwayat palsu
+   * setiap putaran — dan begitu modenya dimatikan, antrean sudah terlanjur
+   * menganggap lagu itu sudah lewat.
+   */
+  if (rencana.kind === "ulangi-lagu") {
+    return commitState(roomId, state.version, {
+      position_ms: 0,
+      is_playing: true,
+    });
+  }
+
+  /*
+   * Ulangi antrean: lagu terakhir habis, satu putaran baru dimulai.
+   *
+   * Seluruh played_at room ini dikosongkan, termasuk lagu yang barusan habis.
+   * Riwayatnya memang ikut kosong — itu arti sebenarnya dari "mulai lagi dari
+   * atas", bukan efek samping. Kalau outgoing tetap ditandai, ia akan jadi
+   * satu-satunya baris riwayat dan langsung terlewat di putaran berikutnya.
+   */
+  const putaranBaru = rencana.kind === "putaran-baru";
+  let masuk = next;
+
+  if (putaranBaru) {
+    const { error } = await getSupabaseAdmin()
+      .from("queue_items")
+      .update({ played_at: null })
+      .eq("room_id", roomId);
+    if (error) throw error;
+
+    // Tanpa excludeItemId: lagu yang barusan habis boleh terpilih lagi kalau
+    // ia satu-satunya isi antrean.
+    //
+    // Hasilnya masih bisa kosong kalau semua lagunya `unplayable`. Dibiarkan
+    // berhenti bersih — tanpa itu conductor akan memanggil /advance tanpa
+    // henti karena selalu ada "lagu berikutnya" yang tidak pernah bisa jalan.
+    masuk = await loadNextUpNext(roomId, null);
+  }
+
   const newState = await commitState(roomId, state.version, {
-    current_item_id: next?.id ?? null,
-    is_playing: Boolean(next),
+    current_item_id: masuk?.id ?? null,
+    is_playing: Boolean(masuk),
     position_ms: 0,
   });
 
   // Tandai lagu yang baru selesai SETELAH state berhasil ditulis, supaya
   // permintaan yang kalah balapan tidak ikut mengubah riwayat.
-  if (outgoingId) {
+  if (outgoingId && !putaranBaru) {
     const { error } = await getSupabaseAdmin()
       .from("queue_items")
       .update({ played_at: nowIso() })
@@ -767,6 +821,15 @@ export async function advanceRoom(
   }
 
   return newState;
+}
+
+/** Mengubah mode ulangi room. Hanya pengatur yang boleh — lihat route-nya. */
+export async function setRepeatMode(
+  roomId: string,
+  mode: RepeatMode,
+): Promise<RoomState> {
+  const state = await loadState(roomId);
+  return commitState(roomId, state.version, { repeat_mode: mode });
 }
 
 /** Kembali ke lagu sebelumnya, atau ulang dari awal bila baru mulai. */

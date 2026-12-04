@@ -20,6 +20,7 @@
 #   7. PIN global lama BENAR-BENAR berpindah ke PIN room bawaan, dan tidak ada
 #      kolom di `rooms` yang bisa menampung PIN
 #   8. setiap tabel yang dibaca realtime benar-benar ada di publication
+#   9. kolom repeat_mode ada, bawaannya 'off', dan nilai liar ditolak
 #
 # Butuh Docker. Pemakaian: npm run db:check
 
@@ -74,13 +75,13 @@ run_migration() {
   echo "$out" | grep -vi "notice:\|skipping" | sed 's/^/    /' || true
 }
 
-echo "==> [1/8] Migration di database kosong"
+echo "==> [1/9] Migration di database kosong"
 run_migration "migration gagal di database kosong"
 
-echo "==> [2/8] Migration dijalankan ulang (uji idempoten)"
+echo "==> [2/9] Migration dijalankan ulang (uji idempoten)"
 run_migration "migration tidak idempoten — gagal saat dijalankan kedua kali"
 
-echo "==> [3/8] Memeriksa hak akses"
+echo "==> [3/9] Memeriksa hak akses"
 GRANTS=$(psql_run -tAc "
   select grantee || '=' || string_agg(distinct privilege_type, ',' order by privilege_type)
   from information_schema.role_table_grants
@@ -98,7 +99,7 @@ if ! echo "$GRANTS" | grep -qx "service_role=DELETE,INSERT,SELECT,UPDATE"; then
   exit 1
 fi
 
-echo "==> [4/8] Memastikan anon ditolak saat menulis"
+echo "==> [4/9] Memastikan anon ditolak saat menulis"
 DENIED=$(psql_run -tAc "
   set role anon;
   insert into queue_items (room_id, video_id, title, duration_ms, sort_order)
@@ -110,7 +111,7 @@ if ! echo "$DENIED" | grep -qi "permission denied"; then
 fi
 echo "    anon ditolak sesuai harapan"
 
-echo "==> [5/8] Memastikan anon TIDAK BISA membaca PIN pengatur"
+echo "==> [5/9] Memastikan anon TIDAK BISA membaca PIN pengatur"
 
 # Asersi ini berdiri sendiri, TIDAK bisa digantikan oleh pemeriksaan [3/5].
 #
@@ -155,7 +156,7 @@ if ! psql_run -tAc "
 fi
 echo "    service_role tetap bisa membacanya"
 
-echo "==> [6/8] Memeriksa fungsi top_played_tracks"
+echo "==> [6/9] Memeriksa fungsi top_played_tracks"
 
 # Agregat ini dihitung di database, jadi `npm test` tidak bisa menyentuhnya
 # sama sekali. Yang diuji di sini bukan apakah fungsinya ADA, melainkan apakah
@@ -229,7 +230,7 @@ if [ "$(echo "$LEAK" | tr -d '[:space:]')" != "0" ]; then
 fi
 echo "    hasilnya tidak bocor antar room"
 
-echo "==> [7/8] Memeriksa perpindahan PIN dan keamanan kolom rooms"
+echo "==> [7/9] Memeriksa perpindahan PIN dan keamanan kolom rooms"
 
 # -------------------------------------------------------------------
 # 7a. PIN global lama harus berpindah ke `admin_pin:kantor`
@@ -311,7 +312,7 @@ if [ -n "$(echo "$KOLOM_PIN" | tr -d '[:space:]')" ]; then
 fi
 echo "    rooms tidak punya kolom penampung PIN"
 
-echo "==> [8/8] Memeriksa pendaftaran tabel ke publication realtime"
+echo "==> [8/9] Memeriksa pendaftaran tabel ke publication realtime"
 
 # -------------------------------------------------------------------
 # Tabel yang dibaca klien lewat langganan realtime HARUS ada di publication.
@@ -339,6 +340,56 @@ for tabel in $WAJIB_REALTIME; do
   fi
 done
 echo "    semua tabel realtime terdaftar: $WAJIB_REALTIME"
+
+echo "==> [9/9] Memeriksa kolom repeat_mode di room_state"
+
+# -------------------------------------------------------------------
+# Mode ulangi menentukan KE MANA antrean maju saat lagu habis. Nilai yang
+# tidak sah tidak menimbulkan error di mana pun: advanceRoom hanya jatuh ke
+# cabang "lainnya", mode ulanginya diam-diam mati, dan tidak ada satu pun
+# pesan yang menunjukkan penyebabnya. Karena itu batasannya diuji, bukan
+# cuma keberadaan kolomnya.
+# -------------------------------------------------------------------
+BAWAAN=$(psql_run -tAc "
+  select column_default || '|' || is_nullable
+  from information_schema.columns
+  where table_schema = 'public' and table_name = 'room_state'
+    and column_name = 'repeat_mode';")
+
+case "$(echo "$BAWAAN" | tr -d '[:space:]')" in
+  "'off'::text|NO") echo "    kolom ada, bawaannya 'off', not null" ;;
+  "")
+    echo "GAGAL: room_state tidak punya kolom repeat_mode." >&2
+    exit 1 ;;
+  *)
+    echo "GAGAL: repeat_mode punya definisi tak terduga [$BAWAAN]." >&2
+    exit 1 ;;
+esac
+
+psql_run -v ON_ERROR_STOP=1 -q >/dev/null <<'SQL'
+insert into rooms (id, name) values ('ujirepeat', 'Uji repeat')
+  on conflict (id) do nothing;
+insert into room_state (room_id) values ('ujirepeat')
+  on conflict (room_id) do nothing;
+SQL
+
+for nilai in off all one; do
+  if ! psql_run -v ON_ERROR_STOP=1 -q -c       "update room_state set repeat_mode = '$nilai' where room_id = 'ujirepeat';" >/dev/null 2>&1; then
+    echo "GAGAL: nilai sah '$nilai' justru ditolak database." >&2
+    exit 1
+  fi
+done
+echo "    ketiga nilai sah diterima: off all one"
+
+# Harus DITOLAK. Kalau lolos, batasannya tidak terpasang dan pemeriksaan di
+# atas tidak membuktikan apa pun.
+if psql_run -q -c     "update room_state set repeat_mode = 'ngawur' where room_id = 'ujirepeat';" >/dev/null 2>&1; then
+  echo "GAGAL: nilai liar 'ngawur' DITERIMA — check constraint tidak terpasang." >&2
+  exit 1
+fi
+echo "    nilai liar ditolak check constraint"
+
+psql_run -v ON_ERROR_STOP=1 -q -c "delete from rooms where id = 'ujirepeat';" >/dev/null
 
 echo
 echo "SEMUA PEMERIKSAAN MIGRATION LULUS"

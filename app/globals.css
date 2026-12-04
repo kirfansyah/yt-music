@@ -83,9 +83,14 @@ body {
 /*
  * Mode video: host mengisi slotnya di area utama.
  *
- * `pointer-events` dikembalikan ke auto — tanpa itu tombol PiP dan layar penuh
- * milik YouTube tidak bisa diklik, dan PiP memang hanya bisa dipanggil dari
- * sana.
+ * `pointer-events: none` TANPA pengecualian, berpasangan dengan controls: 0 di
+ * hooks/useYouTubeEngine.ts. Keduanya diperlukan: controls: 0 menghapus bar
+ * kontrol YouTube, dan pointer-events: none memastikan video ini tidak bisa
+ * diklik sama sekali. Jadi progress bar dan tombol putar hanya ada di satu
+ * tempat — player bar, yang memang mengendalikan room.
+ *
+ * Akibatnya fokus tidak bisa masuk ke dalam iframe lintas-origin, sehingga
+ * pintasan keyboard tidak mungkin mati karena tertelan iframe.
  */
 .yt-engine-host.yt-engine-visible {
   position: static;
@@ -94,7 +99,22 @@ body {
   width: 100%;
   height: auto;
   aspect-ratio: 16 / 9;
-  pointer-events: auto;
+  /*
+   * `max-height` menjaga agar mode video TIDAK pernah meluber.
+   *
+   * <main> di mode video ber-`overflow-hidden`, dan apa pun yang meluber di
+   * sana tidak bisa dijangkau sama sekali — tidak ada scrollbar, roda mouse
+   * diam. Di jendela pendek (laptop 1366×650, atau jendela yang tidak
+   * dimaksimalkan) kotak 16/9 selebar penuh saja sudah lebih tinggi daripada
+   * ruang yang tersisa, jadi bagian bawah videonya terpotong permanen.
+   *
+   * Batas ini bekerja BERPASANGAN dengan `min-h-0` pada host di RoomApp:
+   * yang satu melarangnya melampaui tinggi <main>, yang lain membolehkannya
+   * menyusut saat saklar di atasnya ikut memakan ruang. Sendirian, max-height
+   * saja tidak cukup — terukur masih meluber 48px di 1280×620.
+   */
+  max-height: 100%;
+  pointer-events: none;
   opacity: 1;
   overflow: hidden;
   border-radius: var(--radius-card);

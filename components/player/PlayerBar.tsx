@@ -9,12 +9,14 @@ import {
   PauseIcon,
   PlayIcon,
   PrevIcon,
+  RepeatIcon,
+  RepeatOneIcon,
   VolumeIcon,
 } from "../Icons";
 import { AddToPlaylistButton } from "../AddToPlaylistButton";
 import { trackFromQueueItem } from "@/lib/track";
 import type { PlaylistWithCount } from "@/hooks/usePlaylists";
-import type { QueueItem, Track } from "@/lib/types";
+import type { QueueItem, RepeatMode, Track } from "@/lib/types";
 
 type Props = {
   currentItem: QueueItem | null;
@@ -27,6 +29,9 @@ type Props = {
   listenerCount: number;
   /** Hanya pengatur yang boleh mengubah pemutaran untuk seluruh room. */
   isAdmin: boolean;
+  /** Mode ulangi. SE-ROOM: semua PC melihat dan mendengar yang sama. */
+  repeatMode: RepeatMode;
+  onRepeatChange: (mode: RepeatMode) => void;
   playlists: PlaylistWithCount[];
   /** Membuka lirik layar penuh. Terbuka untuk semua, bukan aksi istimewa. */
   /** Lirik sedang terbuka — tombolnya menjadi saklar, bukan sekadar buka. */
@@ -59,6 +64,8 @@ export function PlayerBar({
   isConductor,
   listenerCount,
   isAdmin,
+  repeatMode,
+  onRepeatChange,
   playlists,
   lyricsOpen,
   onOpenLyrics,
@@ -75,6 +82,31 @@ export function PlayerBar({
   const durationMs = currentItem?.duration_ms ?? 0;
   const progress =
     durationMs > 0 ? Math.min(100, (positionMs / durationMs) * 100) : 0;
+
+  /*
+   * Saklar tiga keadaan: mati -> ulangi antrean -> ulangi satu lagu -> mati.
+   *
+   * Ikonnya memakai lintasan panah yang sama di dua keadaan menyala, hanya
+   * ditambah angka 1 — supaya berpindah mode tidak terlihat seperti menekan
+   * tombol yang berbeda.
+   */
+  const REPEAT_BERIKUT: Record<RepeatMode, RepeatMode> = {
+    off: "all",
+    all: "one",
+    one: "off",
+  };
+  const REPEAT_JUDUL: Record<RepeatMode, string> = {
+    off: "Ulangi: mati — klik untuk mengulang antrean",
+    all: "Ulangi antrean — klik untuk mengulang satu lagu",
+    one: "Ulangi satu lagu — klik untuk mematikan",
+  };
+
+  const repeatIcon =
+    repeatMode === "one" ? (
+      <RepeatOneIcon className="h-4 w-4" />
+    ) : (
+      <RepeatIcon className="h-4 w-4" />
+    );
 
   return (
     <footer className="flex-none border-t border-[var(--color-line)] bg-[var(--color-surface)]">
@@ -161,9 +193,41 @@ export function PlayerBar({
           </div>
         )}
 
+        {/*
+          Bukan pengatur tetap MELIHAT modenya, hanya tidak bisa mengubahnya.
+          Mereka ikut mendengar akibatnya; menyembunyikannya hanya membuat
+          antrean terlihat berperilaku aneh tanpa sebab yang kelihatan.
+        */}
+        {!isAdmin && repeatMode !== "off" && (
+          <span
+            title={
+              repeatMode === "one"
+                ? "Pengatur menyalakan ulangi satu lagu"
+                : "Pengatur menyalakan ulangi antrean"
+            }
+            className="flex-none text-[var(--color-accent)]"
+          >
+            {repeatIcon}
+          </span>
+        )}
+
         <div
           className={`flex flex-none items-center gap-2 ${isAdmin ? "" : "hidden"}`}
         >
+          <button
+            type="button"
+            title={REPEAT_JUDUL[repeatMode]}
+            aria-pressed={repeatMode !== "off"}
+            onClick={() => onRepeatChange(REPEAT_BERIKUT[repeatMode])}
+            className={`rounded-full p-2 transition hover:bg-[var(--color-surface-2)] ${
+              repeatMode === "off"
+                ? "text-[var(--color-muted)] hover:text-[var(--color-text)]"
+                : "text-[var(--color-accent)]"
+            }`}
+          >
+            {repeatIcon}
+          </button>
+
           <button
             type="button"
             title="Sebelumnya"

@@ -435,3 +435,85 @@ export function ChatIcon({ className = base }: Props) {
     </svg>
   );
 }
+
+export function PipIcon({ className = base }: Props) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <rect x="2" y="4" width="20" height="16" rx="2" />
+      <rect x="12" y="12" width="8" height="6" rx="1" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function HomeIcon({ className = base }: Props) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M3 10.5 12 3l9 7.5" />
+      <path d="M5 9.5V20h14V9.5" />
+    </svg>
+  );
+}
+
+/**
+ * Ulangi antrean. Dipasangkan dengan RepeatOneIcon — keduanya memakai lintasan
+ * panah yang SAMA, supaya berpindah mode tidak terlihat seperti tombol lain.
+ */
+export function RepeatIcon({ className = base }: Props) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M17 2.5 20.5 6 17 9.5" />
+      <path d="M3 11V9a3 3 0 0 1 3-3h14.5" />
+      <path d="M7 21.5 3.5 18 7 14.5" />
+      <path d="M21 13v2a3 3 0 0 1-3 3H3.5" />
+    </svg>
+  );
+}
+
+/** Ulangi satu lagu: lintasan yang sama, dengan angka 1 di tengahnya. */
+export function RepeatOneIcon({ className = base }: Props) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M17 2.5 20.5 6 17 9.5" />
+      <path d="M3 11V9a3 3 0 0 1 3-3h14.5" />
+      <path d="M7 21.5 3.5 18 7 14.5" />
+      <path d="M21 13v2a3 3 0 0 1-3 3H3.5" />
+      <path d="M11 10.5 12.5 9.5V15" />
+    </svg>
+  );
+}

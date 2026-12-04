@@ -70,46 +70,67 @@ declare global {
   }
 }
 
-let loaderPromise: Promise<YTNamespace> | null = null;
+/*
+ * Satu pemuatan per JENDELA, bukan satu untuk seluruh aplikasi.
+ *
+ * Mode jendela mengapung membangun playernya di dalam jendela lain, dan iframe
+ * YouTube mengirim event ke `window.parent` — yaitu jendela tempat ia berada.
+ * API yang dimuat di jendela utama tidak akan pernah menerima onReady dari
+ * player di jendela lain, dan playernya diam tanpa satu pun error.
+ *
+ * WeakMap supaya jendela yang sudah ditutup tidak ditahan di memori.
+ */
+const loaders = new WeakMap<Window, Promise<YTNamespace>>();
 
 /**
- * Memuat skrip IFrame API satu kali saja.
+ * Memuat skrip IFrame API satu kali untuk setiap jendela.
  *
- * Skrip itu memberi kabar siap dengan memanggil window.onYouTubeIframeAPIReady,
- * sebuah callback global. Promise di tingkat modul ini membuat beberapa
- * pemanggil (dan juga hot reload saat pengembangan) tetap berbagi satu
- * pemuatan yang sama, bukan menimpa callback global milik satu sama lain.
+ * Skrip itu memberi kabar siap dengan memanggil onYouTubeIframeAPIReady pada
+ * jendelanya sendiri. Promise per jendela ini membuat beberapa pemanggil (dan
+ * juga hot reload saat pengembangan) berbagi satu pemuatan yang sama, bukan
+ * saling menimpa callback itu.
  */
-export function loadYouTubeApi(): Promise<YTNamespace> {
-  if (typeof window === "undefined") {
+export function loadYouTubeApi(
+  target: Window | null = typeof window === "undefined" ? null : window,
+): Promise<YTNamespace> {
+  if (!target) {
     return Promise.reject(new Error("IFrame API hanya tersedia di browser."));
   }
 
-  if (window.YT?.Player) return Promise.resolve(window.YT);
-  if (loaderPromise) return loaderPromise;
+  const host = target as Window & {
+    YT?: YTNamespace;
+    onYouTubeIframeAPIReady?: () => void;
+  };
 
-  loaderPromise = new Promise<YTNamespace>((resolve, reject) => {
-    const previous = window.onYouTubeIframeAPIReady;
+  if (host.YT?.Player) return Promise.resolve(host.YT);
 
-    window.onYouTubeIframeAPIReady = () => {
+  const sudah = loaders.get(target);
+  if (sudah) return sudah;
+
+  const promise = new Promise<YTNamespace>((resolve, reject) => {
+    const previous = host.onYouTubeIframeAPIReady;
+
+    host.onYouTubeIframeAPIReady = () => {
       previous?.();
-      if (window.YT?.Player) resolve(window.YT);
+      if (host.YT?.Player) resolve(host.YT);
       else reject(new Error("IFrame API dimuat tetapi window.YT kosong."));
     };
 
-    const existing = document.querySelector<HTMLScriptElement>(
+    const doc = target.document;
+    const existing = doc.querySelector<HTMLScriptElement>(
       "script[data-yt-iframe-api]",
     );
     if (existing) return;
 
-    const script = document.createElement("script");
+    const script = doc.createElement("script");
     script.src = "https://www.youtube.com/iframe_api";
     script.async = true;
     script.dataset.ytIframeApi = "true";
     script.onerror = () =>
       reject(new Error("Gagal memuat IFrame API YouTube."));
-    document.head.appendChild(script);
+    doc.head.appendChild(script);
   });
 
-  return loaderPromise;
+  loaders.set(target, promise);
+  return promise;
 }

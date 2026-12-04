@@ -95,28 +95,13 @@ export function LyricsPanel({ item, positionMs, onClose }: Props) {
         `-mx-3 px-3 lg:-mx-6 lg:px-6` membatalkan padding <main> lalu
         memasangnya kembali di dalam, supaya latar sticky-nya menutup penuh
         selebar area dan teks lirik tidak terlihat lewat di celah tepinya.
+
+        Sampul, judul, dan artis SENGAJA tidak ada di sini. Ketiganya sudah
+        ditampilkan player bar di bawah, jadi mengulangnya hanya menyita ruang
+        di atas lirik — yang justru bagian yang ingin dibaca. Yang tersisa
+        hanya dua kendali: kembali mengikuti lagu, dan menutup.
       */}
-      <header className="sticky top-0 z-10 -mx-3 mb-2 flex items-center gap-4 border-b border-[var(--color-line)] bg-[var(--color-bg)]/95 px-3 py-3 backdrop-blur lg:-mx-6 lg:px-6">
-        {item.thumbnail_url ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={item.thumbnail_url}
-            alt=""
-            width={56}
-            height={56}
-            className="h-14 w-14 flex-none rounded object-cover"
-          />
-        ) : (
-          <div className="h-14 w-14 flex-none rounded bg-[var(--color-surface-2)]" />
-        )}
-
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-base font-semibold">{item.title}</p>
-          <p className="truncate text-sm text-[var(--color-muted)]">
-            {item.artist}
-          </p>
-        </div>
-
+      <header className="sticky top-0 z-10 -mx-3 mb-2 flex items-center justify-end gap-2 border-b border-[var(--color-line)] bg-[var(--color-bg)]/95 px-3 py-2 backdrop-blur lg:-mx-6 lg:px-6">
         {!autoScroll && synced && (
           <button
             type="button"
