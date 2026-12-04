@@ -87,40 +87,34 @@ export function LyricsPanel({ item, positionMs, onClose }: Props) {
   return (
     <div className="min-w-0">
       {/*
-        Kepala dibuat sticky.
+        Tombol tutup, dan HANYA itu.
 
-        Tanpa itu ia tergulir hilang bersama liriknya, dan satu-satunya jalan
-        menutup lirik tinggal tombol Escape — yang tidak ada di ponsel.
+        Bar kepalanya dibuang sepenuhnya: tidak ada garis, tidak ada latar
+        selebar area, tidak ada backdrop-blur, tidak ada trik margin negatif.
+        Sampul, judul, dan artis sudah ditampilkan player bar di bawah, jadi
+        mengulangnya hanya menyita ruang di atas lirik — bagian yang justru
+        ingin dibaca.
 
-        `-mx-3 px-3 lg:-mx-6 lg:px-6` membatalkan padding <main> lalu
-        memasangnya kembali di dalam, supaya latar sticky-nya menutup penuh
-        selebar area dan teks lirik tidak terlihat lewat di celah tepinya.
+        `sticky top-0` pindah ke pembungkus ini. Tanpa itu X tergulir hilang
+        bersama liriknya, dan satu-satunya jalan menutup tinggal Escape — yang
+        tidak ada di ponsel. (Tombol lirik di player bar tetap menjadi jalan
+        keluar kedua, tapi mengandalkannya berarti X ini tidak ada gunanya.)
 
-        Sampul, judul, dan artis SENGAJA tidak ada di sini. Ketiganya sudah
-        ditampilkan player bar di bawah, jadi mengulangnya hanya menyita ruang
-        di atas lirik — yang justru bagian yang ingin dibaca. Yang tersisa
-        hanya dua kendali: kembali mengikuti lagu, dan menutup.
+        Latar `bg-…/80` menempel pada TOMBOLNYA, bukan pada satu baris penuh.
+        Itu bukan bar yang diselundupkan kembali: begitu barnya hilang, teks
+        lirik lewat di belakang X saat digulir, dan tanpa latar sebesar pil ini
+        ikonnya bertumpuk dengan huruf dan tidak terbaca.
       */}
-      <header className="sticky top-0 z-10 -mx-3 mb-2 flex items-center justify-end gap-2 border-b border-[var(--color-line)] bg-[var(--color-bg)]/95 px-3 py-2 backdrop-blur lg:-mx-6 lg:px-6">
-        {!autoScroll && synced && (
-          <button
-            type="button"
-            onClick={() => setAutoScroll(true)}
-            className="flex-none rounded-full bg-[var(--color-surface-2)] px-3 py-1.5 text-xs font-medium text-[var(--color-muted)] transition hover:text-[var(--color-text)]"
-          >
-            Ikuti lagu lagi
-          </button>
-        )}
-
+      <div className="sticky top-0 z-10 flex justify-end">
         <button
           type="button"
           onClick={onClose}
           title="Tutup lirik (Esc)"
-          className="flex-none rounded-full p-2 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"
+          className="flex-none rounded-full bg-[var(--color-bg)]/80 p-2 text-[var(--color-muted)] backdrop-blur transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"
         >
           <CloseIcon className="h-5 w-5" />
         </button>
-      </header>
+      </div>
 
       {/*
         Isi.

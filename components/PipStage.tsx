@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { NextIcon, PauseIcon, PlayIcon, PrevIcon } from "./Icons";
 
@@ -14,6 +14,12 @@ type Props = {
   isAdmin: boolean;
   /** Browser belum memberi izin audio di jendela ini. */
   audioBlocked: boolean;
+  /** Engine melaporkan player di jendela ini siap dipakai. */
+  ready: boolean;
+  /** Pesan galat dari engine, bila ada. */
+  error: string | null;
+  /** Mengembalikan video ke halaman utama. */
+  onReturn: () => void;
   onEnableAudio: () => void;
   onTogglePlay: () => void;
   onNext: () => void;
@@ -44,6 +50,9 @@ export function PipStage({
   isPlaying,
   isAdmin,
   audioBlocked,
+  ready,
+  error,
+  onReturn,
   onEnableAudio,
   onTogglePlay,
   onNext,
@@ -56,6 +65,25 @@ export function PipStage({
   // wadahnya cukup diserahkan sekali, saat iframe-nya selesai dimuat.
   const onHostReadyRef = useRef(onHostReady);
   onHostReadyRef.current = onHostReady;
+
+  /*
+   * Kegagalan harus TERLIHAT.
+   *
+   * Cacat yang baru diperbaiki tidak memunculkan satu pun pesan: jendelanya
+   * terbuka, kotaknya berukuran benar, tapi tidak ada apa pun yang diputar dan
+   * tidak ada yang memberi tahu. Sejak sekarang, player yang tidak siap dalam
+   * waktu wajar dinyatakan apa adanya, lengkap dengan jalan keluarnya.
+   */
+  const [terlaluLama, setTerlaluLama] = useState(false);
+
+  useEffect(() => {
+    if (ready) {
+      setTerlaluLama(false);
+      return;
+    }
+    const t = setTimeout(() => setTerlaluLama(true), 6000);
+    return () => clearTimeout(t);
+  }, [ready]);
 
   const pasangHost = useCallback(() => {
     const doc = frameRef.current?.contentWindow?.document ?? null;
@@ -125,7 +153,24 @@ export function PipStage({
           jendela ini — bilah "klik untuk mendengarkan" yang biasa ada di
           halaman utama tidak terlihat dari sini.
         */}
-        {audioBlocked && (
+        {(error || terlaluLama) && (
+          <div className="absolute inset-0 grid place-items-center gap-2 bg-black/85 px-4 text-center">
+            <div>
+              <p className="mb-2 text-sm font-medium text-white">
+                {error ?? "Video gagal dimuat di jendela ini"}
+              </p>
+              <button
+                type="button"
+                onClick={onReturn}
+                className="rounded-full bg-white/15 px-4 py-1.5 text-xs font-medium text-white transition hover:bg-white/25"
+              >
+                Kembalikan ke halaman
+              </button>
+            </div>
+          </div>
+        )}
+
+        {audioBlocked && !error && !terlaluLama && (
           <button
             type="button"
             onClick={onEnableAudio}

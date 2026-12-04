@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { useChat } from "@/hooks/useChat";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { mayDeleteMessage } from "@/lib/chat-permissions";
 import { MESSAGE_MAX } from "@/lib/stickers";
 import { StickerPicker } from "./StickerPicker";
 import { CloseIcon, AddIcon } from "./Icons";
+import { mentionsMe, parseMentions } from "@/lib/mentions";
+import type { ChatMessage } from "@/hooks/useChat";
 import type { MessageKind } from "@/lib/stickers";
 
 type Props = {
@@ -13,6 +14,23 @@ type Props = {
   nickname: string | null;
   clientId: string | null;
   isAdmin: boolean;
+  /*
+   * Pesan datang dari RoomApp, tidak diambil sendiri di sini.
+   *
+   * Panel ini hanya dirender saat tab Chat terbuka; kalau langganannya ada di
+   * sini, pesan baru tidak pernah sampai selagi orang melihat tab lain — dan
+   * badge belum-dibaca serta notifikasi sebutan tidak mungkin dibuat.
+   */
+  messages: ChatMessage[];
+  loading: boolean;
+  error: string | null;
+  /** Semua nama yang dikenal, untuk mencocokkan sebutan `@Nama`. */
+  knownNames: readonly string[];
+  /** Nama peserta yang SEDANG online, ditawarkan lebih dulu di pemilih `@`. */
+  onlineNames: readonly string[];
+  /** Keadaan izin notifikasi; tombolnya hanya muncul saat masih "default". */
+  notifPermission: "default" | "granted" | "denied" | "unsupported";
+  onRequestNotif: () => void;
 };
 
 /**
@@ -26,10 +44,61 @@ type Props = {
  * dipakai server. Dengan begitu tombol yang tampil tidak pernah berbeda dari
  * yang sebenarnya diizinkan.
  */
-export function ChatPanel({ roomId, nickname, clientId, isAdmin }: Props) {
-  const { messages, loading, error } = useChat(roomId);
+export function ChatPanel({
+  roomId,
+  nickname,
+  clientId,
+  isAdmin,
+  messages,
+  loading,
+  error,
+  knownNames,
+  onlineNames,
+  notifPermission,
+  onRequestNotif,
+}: Props) {
 
   const [draft, setDraft] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  /*
+   * Pemilih `@`: terbuka saat kata yang sedang diketik dimulai dengan `@`.
+   *
+   * Dihitung dari isi kotak pesan, bukan disimpan sebagai state tersendiri —
+   * dengan begitu ia tidak mungkin "nyangkut terbuka" setelah teksnya diubah
+   * lewat jalan lain (tempel, hapus, pilih dari daftar).
+   */
+  const [pilihan, setPilihan] = useState(0);
+
+  const kataTerakhir = useMemo(() => {
+    const m = /(?:^|\s)@([^\s@]*)$/.exec(draft);
+    return m ? m[1] : null;
+  }, [draft]);
+
+  const kandidat = useMemo(() => {
+    if (kataTerakhir === null) return [];
+    const q = kataTerakhir.toLowerCase();
+    // Yang online lebih dulu: orang biasanya menyebut yang sedang ada.
+    const urut = [
+      ...onlineNames,
+      ...knownNames.filter((n) => !onlineNames.includes(n)),
+    ];
+    return urut
+      .filter((n) => n !== nickname && n.toLowerCase().includes(q))
+      .slice(0, 6);
+  }, [kataTerakhir, onlineNames, knownNames, nickname]);
+
+  const pickerSebutanTerbuka = kandidat.length > 0;
+
+  useEffect(() => {
+    setPilihan(0);
+  }, [kataTerakhir]);
+
+  /** Menukar `@ketikan` yang sedang diketik dengan `@Nama ` utuh. */
+  function sisipkanSebutan(nama: string) {
+    setDraft((lama) => lama.replace(/(^|\s)@([^\s@]*)$/, `$1@${nama} `));
+    inputRef.current?.focus();
+  }
   const [sending, setSending] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -120,6 +189,8 @@ export function ChatPanel({ roomId, nickname, clientId, isAdmin }: Props) {
               const milikSendiri = Boolean(
                 clientId && m.client_id && m.client_id === clientId,
               );
+              const menyebutku =
+                !milikSendiri && mentionsMe(m.body, nickname, knownNames);
               const bolehHapus = mayDeleteMessage({
                 messageClientId: m.client_id,
                 requestClientId: clientId,
@@ -139,8 +210,31 @@ export function ChatPanel({ roomId, nickname, clientId, isAdmin }: Props) {
                     </p>
 
                     {m.kind === "text" && (
-                      <p className="text-sm leading-snug break-words whitespace-pre-wrap">
-                        {m.body}
+                      <p
+                        className={`text-sm leading-snug break-words whitespace-pre-wrap ${
+                          menyebutku
+                            ? "rounded-md border-l-2 border-[var(--color-accent)] bg-[var(--color-accent)]/10 px-2 py-1"
+                            : ""
+                        }`}
+                      >
+                        {/*
+                          Dirender sebagai node React, BUKAN HTML.
+                          parseMentions mengembalikan data; tidak ada
+                          dangerouslySetInnerHTML di mana pun, jadi pesan
+                          berisi markup tetap tampil sebagai teks biasa.
+                        */}
+                        {parseMentions(m.body, knownNames).map((bagian, i) =>
+                          bagian.kind === "mention" ? (
+                            <span
+                              key={i}
+                              className="rounded bg-[var(--color-accent)]/20 px-1 font-medium text-[var(--color-accent)]"
+                            >
+                              @{bagian.name}
+                            </span>
+                          ) : (
+                            <span key={i}>{bagian.text}</span>
+                          ),
+                        )}
                       </p>
                     )}
 
@@ -205,7 +299,63 @@ export function ChatPanel({ roomId, nickname, clientId, isAdmin }: Props) {
         Pembungkus `relative` ini yang kini menjadi acuan posisi picker
         (`absolute bottom-full`), menggantikan `relative` yang dulu ada di form.
       */}
+      {/*
+        Tombol izin notifikasi — HANYA saat izinnya masih "default".
+        
+        Tidak pernah memanggil requestPermission() sendiri saat halaman dibuka:
+        prompt yang menyodok tanpa diminta adalah hal pertama yang orang blokir
+        permanen, dan sekali diblokir tidak ada cara memintanya lagi dari web.
+      */}
+      {notifPermission === "default" && (
+        <button
+          type="button"
+          onClick={onRequestNotif}
+          className="mb-1.5 flex-none rounded-lg border border-[var(--color-line)] bg-[var(--color-surface)] px-2.5 py-1.5 text-left text-[11px] leading-relaxed text-[var(--color-muted)] transition hover:text-[var(--color-text)]"
+        >
+          <strong className="text-[var(--color-text)]">
+            Izinkan notifikasi
+          </strong>{" "}
+          — supaya kamu tetap tahu saat ada yang menyebut namamu walau tab ini
+          tidak sedang dilihat.
+        </button>
+      )}
+
       <div className="relative flex-none border-t border-[var(--color-line)] pt-2">
+        {/*
+          Daftar nama untuk `@`.
+
+          Diturunkan dari isi kotak pesan, jadi ia tidak mungkin nyangkut
+          terbuka setelah teksnya diubah lewat jalan lain.
+        */}
+        {pickerSebutanTerbuka && (
+          <ul className="absolute bottom-full left-0 z-30 mb-2 max-h-48 w-full overflow-y-auto rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] p-1 shadow-2xl">
+            {kandidat.map((nama, i) => (
+              <li key={nama}>
+                <button
+                  type="button"
+                  onMouseEnter={() => setPilihan(i)}
+                  onClick={() => sisipkanSebutan(nama)}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition ${
+                    i === pilihan
+                      ? "bg-[var(--color-surface-hover)] text-[var(--color-text)]"
+                      : "text-[var(--color-muted)] hover:text-[var(--color-text)]"
+                  }`}
+                >
+                  <span className="grid h-5 w-5 flex-none place-items-center rounded-full bg-[var(--color-surface-3)] text-[9px] font-bold uppercase">
+                    {nama.trim().charAt(0) || "?"}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">{nama}</span>
+                  {onlineNames.includes(nama) && (
+                    <span className="flex-none text-[9px] text-[var(--color-accent)]">
+                      online
+                    </span>
+                  )}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+
         {pickerOpen && (
           <StickerPicker
             onPick={(kind, body) => void kirim(kind, body)}
@@ -235,10 +385,34 @@ export function ChatPanel({ roomId, nickname, clientId, isAdmin }: Props) {
         </button>
 
         <input
+          ref={inputRef}
           value={draft}
           maxLength={MESSAGE_MAX}
-          placeholder="Tulis pesan..."
+          placeholder="Tulis pesan... (@ untuk menyebut nama)"
           onChange={(event) => setDraft(event.target.value)}
+          /*
+            Tombol panah/Enter/Esc dibajak HANYA selagi daftar namanya
+            terbuka. Di luar itu Enter harus tetap mengirim pesan seperti
+            biasa — membajaknya terus-menerus akan membuat chat terasa rusak.
+          */
+          onKeyDown={(event) => {
+            if (!pickerSebutanTerbuka) return;
+            if (event.key === "ArrowDown") {
+              event.preventDefault();
+              setPilihan((p) => (p + 1) % kandidat.length);
+            } else if (event.key === "ArrowUp") {
+              event.preventDefault();
+              setPilihan((p) => (p - 1 + kandidat.length) % kandidat.length);
+            } else if (event.key === "Enter" || event.key === "Tab") {
+              event.preventDefault();
+              sisipkanSebutan(kandidat[pilihan]);
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              // Spasi menutup daftarnya tanpa mengubah apa yang sudah
+              // diketik — Escape di sini tidak boleh ikut menutup panelnya.
+              setDraft((lama) => lama + " ");
+            }
+          }}
           className="min-w-0 flex-1 rounded-full border border-[var(--color-line)] bg-[var(--color-surface-2)] px-3 py-2 text-sm outline-none transition focus:border-[var(--color-accent)]"
         />
 

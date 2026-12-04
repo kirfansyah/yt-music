@@ -10,7 +10,17 @@ import {
 
 /** Antarmuka imperatif ke hidden YouTube player. */
 export type YtEngine = {
-  load(videoId: string, startSeconds: number, autoplay: boolean): void;
+  /**
+   * Memuat lagu. Mengembalikan false bila playernya SEDANG TIDAK ADA.
+   *
+   * Nilai baliknya bukan hiasan: player dibongkar dan dibangun ulang setiap
+   * kali video pindah ke/dari jendela mengapung, dan pembangunannya asinkron.
+   * Pemanggil yang menganggap pemuatan selalu berhasil akan menandai lagunya
+   * "sudah dimuat" padahal tidak ada apa pun yang dimuat, lalu melewatkan
+   * pemuatan berikutnya — playernya diam selamanya. Itu cacat yang sudah
+   * pernah terjadi, bukan kemungkinan teoretis.
+   */
+  load(videoId: string, startSeconds: number, autoplay: boolean): boolean;
   play(): void;
   pause(): void;
   seek(seconds: number): void;
@@ -296,10 +306,11 @@ export function useYouTubeEngine(options: Options = {}) {
   const engine = useRef<YtEngine>({
     load(videoId, startSeconds, autoplay) {
       const player = playerRef.current;
-      if (!player) return;
+      if (!player) return false;
       loadedVideoRef.current = videoId;
       if (autoplay) player.loadVideoById({ videoId, startSeconds });
       else player.cueVideoById({ videoId, startSeconds });
+      return true;
     },
     play() {
       playerRef.current?.playVideo();
