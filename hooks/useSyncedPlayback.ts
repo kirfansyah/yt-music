@@ -410,12 +410,39 @@ export function useSyncedPlayback({
     // lagu yang sama harus tetap memulai dari awal.
     if (loadedItemIdRef.current === currentItem.id && !mengulang) return;
 
+    /*
+     * Ditandai "sudah dimuat" HANYA kalau pemuatannya benar-benar terjadi.
+     *
+     * Ini bukan kehati-hatian kosong — ini cacat yang terukur. Saat video
+     * pindah ke/dari jendela mengapung, player dibongkar lalu dibangun ulang,
+     * dan pembangunannya ASINKRON. Di celah itu `ready` masih bernilai basi
+     * `true` (setReady(false) dari cleanup belum diproses React, sementara
+     * `generation` sudah naik di commit yang sama), jadi effect ini lolos
+     * penjaga `!ready`, memanggil engine.load() yang diam-diam gagal karena
+     * playernya null — lalu menandai lagunya sudah dimuat.
+     *
+     * Akibatnya: jalan berikutnya `lastGenRef` sudah sama dan id-nya sudah
+     * sama, effect ini berhenti lebih awal, dan playernya DIAM SELAMANYA —
+     * readyState 0, tanpa satu pun error. Terukur: video tidak muncul dan
+     * suara hilang di jendela mengapung, dan tetap hilang setelah ditutup.
+     */
+    const dimuat = engine.load(
+      currentItem.video_id,
+      target / 1000,
+      state.is_playing,
+    );
+
+    if (!dimuat) {
+      // Playernya sedang dibangun ulang. Dibiarkan kosong supaya jalan
+      // berikutnya — begitu player barunya siap — benar-benar memuat.
+      loadedItemIdRef.current = null;
+      return;
+    }
+
     loadedItemIdRef.current = currentItem.id;
     inAdRef.current = false;
     setInAd(false);
     rateRef.current = 1;
-
-    engine.load(currentItem.video_id, target / 1000, state.is_playing);
   }, [ready, joined, currentItem, state, engine, serverNow, generation]);
 
   /* ------------------------------------------------------------------ */

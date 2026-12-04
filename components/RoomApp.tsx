@@ -6,6 +6,8 @@ import { usePresence } from "@/hooks/usePresence";
 import { useServerClock } from "@/hooks/useServerClock";
 import { useSyncedPlayback } from "@/hooks/useSyncedPlayback";
 import { useDocumentPip } from "@/hooks/useDocumentPip";
+import { useChat } from "@/hooks/useChat";
+import { useMentionAlert } from "@/hooks/useMentionAlert";
 import { usePlaylists } from "@/hooks/usePlaylists";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useRecommendations } from "@/hooks/useRecommendations";
@@ -16,11 +18,14 @@ import {
   getClientId,
   getStoredNickname,
   getStoredPanelWidth,
+  getStoredLastRead,
   getStoredStage,
   storeNickname,
   storePanelWidth,
+  storeLastRead,
   storeStage,
 } from "@/lib/nickname";
+import { mentionsMe } from "@/lib/mentions";
 import { mayDeleteOwnItem } from "@/lib/queue-permissions";
 import { getPublicConfigError } from "@/lib/config";
 import { JoinDialog } from "./JoinDialog";
@@ -225,11 +230,28 @@ function RoomInner({
     nickname,
   });
 
+  /*
+   * Toast dideklarasikan DI SINI, sebelum pemakainya yang paling awal.
+   *
+   * Sebelumnya ia ada jauh di bawah dan dipanggil dari callback di atasnya —
+   * lolos TypeScript karena di dalam closure, tapi sekali saja callback itu
+   * terpanggil saat render pertama, hasilnya ReferenceError. Dinaikkan supaya
+   * urutannya tidak bergantung pada kapan callback-nya kebetulan jalan.
+   */
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 3000);
+  }, []);
+
   /* ------------------------------------------------------------------ */
   /* Jendela mengapung (picture-in-picture)                              */
   /* ------------------------------------------------------------------ */
 
-  const pip = useDocumentPip();
+  const pip = useDocumentPip({ onRejected: (pesan) => showToast(pesan) });
 
   /*
    * Wadah player di dalam jendela mengapung.
@@ -339,12 +361,94 @@ function RoomInner({
     error: activityError,
   } = useActivity(roomId);
 
+  /* ------------------------------------------------------------------ */
+  /* Chat                                                                */
+  /* ------------------------------------------------------------------ */
+
+  /*
+   * Langganan chat hidup DI SINI, bukan di dalam ChatPanel.
+   *
+   * ChatPanel hanya dirender saat tab Chat dibuka, jadi dulu langganan
+   * realtime-nya ikut mati begitu orang melihat tab Antrean — dan pesan baru
+   * tidak pernah sampai. Badge belum-dibaca dan notifikasi sebutan mustahil
+   * dibuat di atas itu: keduanya justru harus bekerja saat chatnya TIDAK
+   * sedang dilihat.
+   */
+  const {
+    messages,
+    loading: chatLoading,
+    error: chatError,
+  } = useChat(roomId);
+
+  /*
+   * Nama yang dikenal, dipakai mencocokkan sebutan.
+   *
+   * Peserta online DAN nama yang pernah menulis di chat. Yang kedua
+   * diperlukan supaya menyebut orang yang sedang offline tetap tersorot saat
+   * ia kembali — dan nol query tambahan, karena pesannya sudah dimuat.
+   */
+  const knownNames = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of participants) if (p.nickname) set.add(p.nickname);
+    for (const m of messages) if (m.nickname) set.add(m.nickname);
+    if (nickname) set.add(nickname);
+    return [...set];
+  }, [participants, messages, nickname]);
+
+  /*
+   * Batas "sudah dibaca", lokal per room.
+   *
+   * Dibaca di effect, bukan sebagai nilai awal useState: localStorage tidak
+   * ada di server dan membacanya saat render menimbulkan hydration mismatch.
+   */
+  const [lastRead, setLastRead] = useState(0);
+  useEffect(() => {
+    setLastRead(getStoredLastRead(roomId));
+  }, [roomId]);
+
+  const unread = useMemo(
+    () => messages.filter((m) => m.id > lastRead),
+    [messages, lastRead],
+  );
+
+  const unreadMention = useMemo(
+    () =>
+      unread.some(
+        (m) =>
+          !(clientId && m.client_id === clientId) &&
+          mentionsMe(m.body, nickname, knownNames),
+      ),
+    [unread, clientId, nickname, knownNames],
+  );
+
+  const sebutan = useMentionAlert({
+    messages,
+    loading: chatLoading,
+    nickname,
+    clientId,
+    knownNames,
+    onToast: showToast,
+  });
+
+  /*
+   * Membuka tab Chat menandai semuanya terbaca.
+   *
+   * Dipasang sebagai effect, bukan di dalam onClick tab: pesan baru yang
+   * datang SELAGI tab Chat terbuka juga harus langsung terhitung terbaca,
+   * kalau tidak badge-nya menyala untuk pesan yang sedang dilihat orangnya.
+   */
+  useEffect(() => {
+    if (tab !== "chat" || messages.length === 0) return;
+    const tertinggi = messages[messages.length - 1].id;
+    if (tertinggi <= lastRead) return;
+    setLastRead(tertinggi);
+    storeLastRead(roomId, tertinggi);
+  }, [tab, messages, lastRead, roomId]);
+
   /* --- status aksi --- */
   const [pendingVideoIds, setPendingVideoIds] = useState<Set<string>>(
     new Set(),
   );
-  const [toast, setToast] = useState<string | null>(null);
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   /**
    * Header identitas tab untuk permintaan tulis.
@@ -363,12 +467,6 @@ function RoomInner({
     },
     [clientId, nickname],
   );
-
-  const showToast = useCallback((message: string) => {
-    setToast(message);
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(null), 3000);
-  }, []);
 
   /* ------------------------------------------------------------------ */
   /* Identitas                                                           */
@@ -977,6 +1075,8 @@ function RoomInner({
         onClick={() => setTab("chat")}
         icon={<ChatIcon className="h-4 w-4" />}
         label="Chat"
+        badge={tab === "chat" ? 0 : unread.length}
+        badgeAccent={unreadMention}
       />
     </div>
   );
@@ -1058,6 +1158,13 @@ function RoomInner({
         nickname={nickname}
         clientId={clientId}
         isAdmin={isAdmin}
+        messages={messages}
+        loading={chatLoading}
+        error={chatError}
+        knownNames={knownNames}
+        onlineNames={participants.map((p) => p.nickname).filter(Boolean)}
+        notifPermission={sebutan.permission}
+        onRequestNotif={() => void sebutan.requestPermission()}
       />
     ) : (
       <PlaylistPanel
@@ -1220,6 +1327,8 @@ function RoomInner({
             onToggleMuted={playback.toggleMuted}
             onPlaybackRateChange={playback.setPlaybackRate}
             isAdmin={isAdmin}
+            mentionSound={sebutan.soundOn}
+            onMentionSoundChange={sebutan.setSound}
             className="flex-none rounded-full p-2 text-[var(--color-muted)] transition hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"
           />
         </div>
@@ -1624,6 +1733,9 @@ function RoomInner({
           isPlaying={isPlaying}
           isAdmin={isAdmin}
           audioBlocked={playback.audioBlocked}
+          ready={playback.ready}
+          error={playback.error}
+          onReturn={() => pip.close()}
           onEnableAudio={playback.enableAudio}
           onTogglePlay={() =>
             void control({ action: isPlaying ? "pause" : "play" })
@@ -1642,11 +1754,17 @@ function TabButton({
   onClick,
   icon,
   label,
+  badge = 0,
+  badgeAccent = false,
 }: {
   active: boolean;
   onClick: () => void;
   icon: React.ReactNode;
   label: string;
+  /** Jumlah yang belum dibaca. 0 berarti tidak ada badge sama sekali. */
+  badge?: number;
+  /** Di antara yang belum dibaca ada yang menyebut nama kita. */
+  badgeAccent?: boolean;
 }) {
   return (
     <button
@@ -1665,6 +1783,35 @@ function TabButton({
           tidak muat di 360px dan barisnya meluber. Ikonnya tetap, dan
           judulnya ada di atribut title. */}
       <span className="hidden sm:inline">{label}</span>
+
+      {/*
+        Badge belum-dibaca.
+
+        Angkanya dipotong di "9+" supaya lebarnya tidak pernah mendorong tab
+        lain — di 360px empat tab sudah mepet, dan satu badge tiga digit cukup
+        untuk membuat barisnya meluber.
+
+        Warna aksen dipakai HANYA bila ada yang menyebut nama kita. Tanpa
+        pembeda itu, badge di room ramai menyala terus dan berhenti berarti
+        apa pun.
+      */}
+      {badge > 0 && (
+        <span
+          title={
+            badgeAccent
+              ? `${badge} pesan baru, ada yang menyebut kamu`
+              : `${badge} pesan baru`
+          }
+          className={`ml-0.5 min-w-[1.25rem] flex-none rounded-full px-1 text-[10px] leading-5 font-bold ${
+            badgeAccent
+              ? "bg-[var(--color-accent)] text-white"
+              : "bg-[var(--color-surface-3)] text-[var(--color-muted)]"
+          }`}
+        >
+          {badge > 9 ? "9+" : badge}
+          {badgeAccent ? "!" : ""}
+        </span>
+      )}
     </button>
   );
 }

@@ -13,6 +13,9 @@ type Props = {
   onPlaybackRateChange: (rate: number) => void;
   /** Menentukan pintasan mana yang ditandai "butuh pengatur". */
   isAdmin: boolean;
+  /** Bunyi saat seseorang menyebut nama kita di chat. LOKAL per PC. */
+  mentionSound: boolean;
+  onMentionSoundChange: (on: boolean) => void;
   className?: string;
 };
 
@@ -67,6 +70,8 @@ export function SoundPanel({
   onToggleMuted,
   onPlaybackRateChange,
   isAdmin,
+  mentionSound,
+  onMentionSoundChange,
   className,
 }: Props) {
   const [open, setOpen] = useState(false);
@@ -229,10 +234,35 @@ export function SoundPanel({
               ))}
             </ul>
             <p className="mt-2 text-[11px] leading-relaxed text-[var(--color-muted)]/80">
-              Tidak berlaku selagi mengetik, dan selagi fokus berada di dalam
-              video saat kontrol YouTube dinyalakan.
+              Tidak berlaku selagi mengetik atau selagi ada dialog terbuka.
             </p>
           </div>
+
+          {/*
+            Bunyi saat disebut di chat.
+
+            Harus bisa dimatikan: di kantor, bunyi yang tidak bisa dimatikan
+            cepat jadi gangguan, dan orang akan menutup aplikasinya alih-alih
+            mencari saklarnya. Lokal per PC, seperti volume.
+          */}
+          <label className="flex cursor-pointer items-start gap-2.5 border-t border-[var(--color-line)] pt-2.5">
+            <input
+              type="checkbox"
+              checked={mentionSound}
+              onChange={(event) => onMentionSoundChange(event.target.checked)}
+              className="mt-0.5 h-4 w-4 flex-none accent-[var(--color-accent)]"
+            />
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-medium">
+                Bunyi saat disebut di chat
+              </span>
+              <span className="block text-[11px] leading-relaxed text-[var(--color-muted)]">
+                Dua nada pendek saat ada yang menulis <code>@nama</code> kamu.
+                Browser hanya mengizinkan bunyi setelah ada klik di halaman —
+                aturan yang sama dengan musiknya.
+              </span>
+            </span>
+          </label>
 
           {/*
             Keterangan jujur, menyebut SEBABNYA — bukan sekadar "tidak

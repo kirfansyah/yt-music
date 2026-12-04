@@ -150,3 +150,52 @@ export function storeStage(mode: StageMode): void {
   window.localStorage.setItem(STAGE_KEY, mode);
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Bunyi saat disebut di chat                                          */
+/* ------------------------------------------------------------------ */
+
+const MENTION_SOUND_KEY = "musik-kantor:mentionSound";
+
+/**
+ * Apakah bunyi dibunyikan saat seseorang menyebut nama kita. LOKAL per PC.
+ *
+ * Bawaannya MENYALA — gunanya notifikasi memang supaya terdengar. Tapi harus
+ * bisa dimatikan: di kantor, bunyi yang tidak bisa dimatikan cepat jadi
+ * gangguan, dan orang akan menutup aplikasinya alih-alih mencari saklarnya.
+ *
+ * Nilai yang belum pernah disetel dibaca sebagai menyala, bukan mati — itu
+ * sebabnya yang dibandingkan adalah "0", bukan "1".
+ */
+export function getStoredMentionSound(): boolean {
+  if (typeof window === "undefined") return true;
+  return window.localStorage.getItem(MENTION_SOUND_KEY) !== "0";
+}
+
+export function storeMentionSound(on: boolean): void {
+  window.localStorage.setItem(MENTION_SOUND_KEY, on ? "1" : "0");
+}
+
+/* ------------------------------------------------------------------ */
+/* Pesan chat terakhir yang sudah dibaca                               */
+/* ------------------------------------------------------------------ */
+
+const LAST_READ_PREFIX = "musik-kantor:chatRead:";
+
+/**
+ * Id pesan terakhir yang sudah dibaca, PER ROOM dan LOKAL per PC.
+ *
+ * Per room karena badge satu room tidak boleh terhapus karena orangnya
+ * membuka chat room lain. Lokal karena "sudah saya baca" itu urusan PC ini,
+ * bukan keadaan bersama yang perlu disimpan di database.
+ */
+export function getStoredLastRead(roomId: string): number {
+  if (typeof window === "undefined") return 0;
+  const raw = window.localStorage.getItem(LAST_READ_PREFIX + roomId);
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+export function storeLastRead(roomId: string, messageId: number): void {
+  window.localStorage.setItem(LAST_READ_PREFIX + roomId, String(messageId));
+}

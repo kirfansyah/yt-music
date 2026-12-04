@@ -62,7 +62,12 @@ function salinGaya(target: Window): void {
  * requestPictureInPicture() sendiri, dan kontrol YouTube sengaja dimatikan
  * karena memunculkan indikator ganda.
  */
-export function useDocumentPip() {
+type Options = {
+  /** Dipanggil saat browser menolak membuka jendela mengapung. */
+  onRejected?: (message: string) => void;
+};
+
+export function useDocumentPip({ onRejected }: Options = {}) {
   const [pipWindow, setPipWindow] = useState<Window | null>(null);
   const [supported, setSupported] = useState(false);
 
@@ -93,11 +98,19 @@ export function useDocumentPip() {
 
       setPipWindow(w);
     } catch {
-      // Ditolak browser (mis. tanpa gerakan pengguna). Bukan kesalahan yang
-      // perlu diteriakkan: tombolnya tinggal ditekan lagi.
+      /*
+       * Ditolak browser — mis. karena kliknya tidak terhitung sebagai gerakan
+       * pengguna.
+       *
+       * DIBERITAHUKAN, tidak ditelan. Sebelumnya penolakan ini diam sama
+       * sekali: tombolnya ditekan, tidak terjadi apa-apa, dan tidak ada satu
+       * pun petunjuk kenapa. Terukur saat menelusuri bug ini — dan sempat
+       * saya sangka aplikasinya yang rusak.
+       */
       setPipWindow(null);
+      onRejected?.("Browser menolak membuka jendela mengapung. Coba tekan lagi.");
     }
-  }, []);
+  }, [onRejected]);
 
   const close = useCallback(() => {
     const w = pipWindow ?? getApi()?.window ?? null;
